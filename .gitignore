@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Node / Frontend
+node_modules/
+dist/
+build/
+.vite/
+.expo/
+*.log
+
+# Personal data & secrets (never commit local user memory or credentials)
+data/
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
