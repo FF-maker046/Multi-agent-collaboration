@@ -1,0 +1,17 @@
+{
+  "name": "Partner · 私人第二大脑",
+  "short_name": "Partner",
+  "description": "开源、白盒记忆、克制务实的私人第二大脑与 AI 工程总控台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F7F5",
+  "theme_color": "#2E4C52",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
