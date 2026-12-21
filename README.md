@@ -1,4 +1,4 @@
-# Partner (`Personal-Partner`)
+# Partner (`Multi-agent-collaboration`)
 
 > 开源、白盒记忆、克制务实的个人第二大脑与 AI 工程总控台（面向 Windows 与 Android）。
 >
@@ -51,7 +51,7 @@ agy
 ## 目录结构
 
 ```text
-Partner/
+Multi-agent collaboration/
 ├── backend/              # Python 3.12 + FastAPI + SQLite 大脑与引擎适配器
 │   ├── app/
 │   │   ├── engines/      # agy / codex / openai / mock 适配器
