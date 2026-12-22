@@ -2,10 +2,18 @@ from __future__ import annotations
 
 import subprocess
 
-from app.config import PartnerSettings, find_agy_binary, find_codex_binary
+from app.config import (
+    PartnerSettings,
+    find_agy_binary,
+    find_claude_binary,
+    find_codex_binary,
+    load_settings,
+)
 from app.engines.agy_engine import AgyAgentRunner, AgyBrainEngine
 from app.engines.base import AgentRunner, BrainEngine
+from app.engines.claude_engine import ClaudeAgentRunner, ClaudeBrainEngine
 from app.engines.codex_engine import CodexAgentRunner, CodexBrainEngine
+from app.engines.deepseek_engine import DeepSeekBrainEngine, DeepSeekHarnessRunner
 from app.engines.mock_engine import MockAgentRunner, MockBrainEngine
 from app.engines.openai_engine import OpenAICompatBrainEngine
 from app.schemas import BinaryStatus
@@ -45,22 +53,54 @@ def detect_binaries() -> tuple[BinaryStatus, BinaryStatus]:
     return codex_status, agy_status
 
 
-def create_brain_engine(settings: PartnerSettings) -> tuple[BrainEngine, str]:
-    engine_name = settings.brain_engine
-    if engine_name == "agy":
-        return AgyBrainEngine(), settings.agy_model
-    if engine_name == "codex":
-        return CodexBrainEngine(), settings.codex_model
-    if engine_name == "openai":
+def detect_all_binaries() -> tuple[BinaryStatus, BinaryStatus, BinaryStatus]:
+    """检测本机 Codex / Antigravity / Claude Code 三大 CLI 安装状态。"""
+    codex_status, agy_status = detect_binaries()
+    claude_path = find_claude_binary()
+    claude_status = BinaryStatus(
+        installed=claude_path is not None,
+        path=claude_path,
+        version=_probe_version(claude_path),
+    )
+    return codex_status, agy_status, claude_status
+
+
+def create_brain_engine_by_name(
+    engine_name: str,
+    settings: PartnerSettings,
+    model_override: str = "",
+) -> tuple[BrainEngine, str]:
+    """按指定引擎名称构造对话大脑，用于 1v1 Agent 直连与 @ 点名路由。"""
+    name = (engine_name or "").strip().lower()
+    if name == "agy":
+        return AgyBrainEngine(), model_override or settings.agy_model
+    if name == "codex":
+        return CodexBrainEngine(), model_override or settings.codex_model
+    if name == "claude":
+        return ClaudeBrainEngine(), model_override or settings.claude_model
+    if name == "deepseek":
+        return (
+            DeepSeekBrainEngine(
+                base_url=settings.deepseek_base_url,
+                api_key=settings.deepseek_api_key,
+                default_model=settings.deepseek_model,
+            ),
+            model_override or settings.deepseek_model,
+        )
+    if name == "openai":
         return (
             OpenAICompatBrainEngine(
                 base_url=settings.openai_base_url,
                 api_key=settings.openai_api_key,
                 default_model=settings.openai_model,
             ),
-            settings.openai_model,
+            model_override or settings.openai_model,
         )
     return MockBrainEngine(), "mock-local"
+
+
+def create_brain_engine(settings: PartnerSettings) -> tuple[BrainEngine, str]:
+    return create_brain_engine_by_name(settings.brain_engine, settings)
 
 
 def create_agent_runner(engine_name: str) -> AgentRunner:
@@ -68,6 +108,15 @@ def create_agent_runner(engine_name: str) -> AgentRunner:
         return CodexAgentRunner()
     if engine_name == "agy":
         return AgyAgentRunner()
+    if engine_name == "claude":
+        return ClaudeAgentRunner()
+    if engine_name == "deepseek":
+        settings = load_settings()
+        return DeepSeekHarnessRunner(
+            base_url=settings.deepseek_base_url,
+            api_key=settings.deepseek_api_key,
+            default_model=settings.deepseek_model,
+        )
     if engine_name == "mock":
         return MockAgentRunner()
     raise ValueError(f"不支持的任务执行引擎: {engine_name}")

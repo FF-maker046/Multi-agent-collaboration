@@ -14,6 +14,7 @@ build/
 .vite/
 .expo/
 *.log
+*.tsbuildinfo
 
 # Personal data & secrets (never commit local user memory or credentials)
 data/

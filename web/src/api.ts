@@ -1,14 +1,31 @@
 import type {
+  AgentCatalogItem,
+  AgentInstallResponse,
+  AgentOpenLoginResponse,
+  AgentRoleSpec,
   ChatMessage,
   ChatSendResponse,
+  CollabDiffResponse,
+  CollabMergeResult,
+  CollabMode,
+  CollabReportResponse,
+  CollabRunDetail,
+  CollabRunItem,
+  ConversationMemberCreate,
   ConversationSummary,
+  CustomAgentPayload,
   MemoryItem,
   MemoryLayer,
   MemoryStatus,
+  ModelCatalogResponse,
+  ReplyMode,
   SettingsPublic,
   SystemStatus,
   TaskEventItem,
   TaskItem,
+  WebhookTestResponse,
+  WorkflowStepSpec,
+  WorkflowTemplateItem,
 } from "./types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -49,11 +66,60 @@ export const api = {
   getAgyModels: () =>
     request<{ installed: boolean; models: string[] }>("/api/system/agy/models"),
 
+  getModelCatalog: () => request<ModelCatalogResponse>("/api/system/models"),
+
+  listAgents: () => request<AgentCatalogItem[]>("/api/system/agents"),
+
+  createAgent: (payload: CustomAgentPayload) =>
+    request<AgentCatalogItem>("/api/system/agents", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateAgent: (agentId: string, payload: Partial<CustomAgentPayload>) =>
+    request<AgentCatalogItem>(`/api/system/agents/${agentId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAgent: (agentId: string) =>
+    request<{ deleted: boolean }>(`/api/system/agents/${agentId}`, {
+      method: "DELETE",
+    }),
+
+  installAgent: (agentId: string) =>
+    request<AgentInstallResponse>(`/api/system/agents/${agentId}/install`, {
+      method: "POST",
+    }),
+
+  openAgentLogin: (agentId: string) =>
+    request<AgentOpenLoginResponse>(`/api/system/agents/${agentId}/open-login`, {
+      method: "POST",
+    }),
+
+  listCollabRoles: () => request<AgentRoleSpec[]>("/api/collab/roles"),
+
   listConversations: () => request<ConversationSummary[]>("/api/conversations"),
 
-  createConversation: (title = "新对话") =>
-    request<ConversationSummary>(`/api/conversations?title=${encodeURIComponent(title)}`, {
+  createConversation: (title = "新群聊", members?: ConversationMemberCreate[]) =>
+    request<ConversationSummary>("/api/conversations", {
       method: "POST",
+      body: JSON.stringify({ title, members: members ?? null }),
+    }),
+
+  renameConversation: (convId: string, title: string) =>
+    request<ConversationSummary>(`/api/conversations/${convId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+
+  updateConversationMembers: (
+    convId: string,
+    payload: { title?: string; members: ConversationMemberCreate[]; silent?: boolean }
+  ) =>
+    request<ConversationSummary>(`/api/conversations/${convId}/members`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
     }),
 
   getMessages: (convId: string) =>
@@ -64,14 +130,115 @@ export const api = {
       method: "DELETE",
     }),
 
-  sendChat: (message: string, conversationId?: string | null) =>
+  sendChat: (
+    message: string,
+    conversationId?: string | null,
+    options?: {
+      collab_mode?: CollabMode | null;
+      reply_mode?: ReplyMode | null;
+      workdir?: string | null;
+      members?: ConversationMemberCreate[] | null;
+    }
+  ) =>
     request<ChatSendResponse>("/api/chat", {
       method: "POST",
       body: JSON.stringify({
         message,
         conversation_id: conversationId ?? null,
+        collab_mode: options?.collab_mode ?? null,
+        reply_mode: options?.reply_mode ?? "parallel",
+        workdir: options?.workdir ?? null,
+        members: options?.members ?? null,
       }),
     }),
+
+  sendChatStream: async (
+    message: string,
+    conversationId: string | null | undefined,
+    options: {
+      collab_mode?: CollabMode | null;
+      reply_mode?: ReplyMode | null;
+      workdir?: string | null;
+      members?: ConversationMemberCreate[] | null;
+    },
+    onEvent: (
+      evt:
+        | {
+            event: "user_saved";
+            conversation: ConversationSummary;
+            user_message: ChatMessage;
+            pending_members: string[];
+          }
+        | {
+            event: "assistant_message";
+            message: ChatMessage;
+            pending_members: string[];
+            created_memories?: MemoryItem[];
+            suggested_task?: TaskItem | null;
+            collab_run?: CollabRunDetail | null;
+          }
+        | { event: "error"; detail: string }
+        | { event: "done"; conversation: ConversationSummary }
+    ) => void
+  ): Promise<void> => {
+    const res = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message,
+        conversation_id: conversationId ?? null,
+        collab_mode: options?.collab_mode ?? null,
+        reply_mode: options?.reply_mode ?? "parallel",
+        workdir: options?.workdir ?? null,
+        members: options?.members ?? null,
+      }),
+    });
+    if (!res.ok || !res.body) {
+      let detail = `请求失败 (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.detail) detail = String(data.detail);
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const flushFrame = (frame: string) => {
+      const lines = frame.split(/\r?\n/);
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const rawJson = line.slice(5).trim();
+        if (!rawJson) continue;
+        try {
+          const parsed = JSON.parse(rawJson);
+          if (parsed && typeof parsed.event === "string") {
+            onEvent(parsed);
+          }
+        } catch {
+          // ignore malformed chunk
+        }
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        flushFrame(part);
+      }
+    }
+    if (buffer.trim()) {
+      flushFrame(buffer);
+    }
+  },
 
   listMemories: (params?: { layer?: MemoryLayer; status?: MemoryStatus; query?: string }) => {
     const sp = new URLSearchParams();
@@ -132,7 +299,119 @@ export const api = {
 
   cancelTask: (taskId: string) =>
     request<TaskItem>(`/api/tasks/${taskId}/cancel`, { method: "POST" }),
+
+  listCollabRuns: (conversationId?: string) => {
+    const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
+    return request<CollabRunItem[]>(`/api/collab/runs${qs}`);
+  },
+
+  getCollabRun: (runId: string) => request<CollabRunDetail>(`/api/collab/runs/${runId}`),
+
+  startCollabRun: (runId: string) =>
+    request<CollabRunDetail>(`/api/collab/runs/${runId}/start`, { method: "POST" }),
+
+  followupCollabRun: (runId: string, feedback: string, includeReview = true) =>
+    request<CollabRunDetail>(`/api/collab/runs/${runId}/followup`, {
+      method: "POST",
+      body: JSON.stringify({ feedback, include_review: includeReview }),
+    }),
+
+  cancelCollabRun: (runId: string) =>
+    request<CollabRunDetail>(`/api/collab/runs/${runId}/cancel`, { method: "POST" }),
+
+  getCollabDiff: (runId: string) =>
+    request<CollabDiffResponse>(`/api/collab/runs/${runId}/diff`),
+
+  mergeCollabRun: (runId: string, strategy: "no-ff" | "squash" = "no-ff") =>
+    request<CollabMergeResult>(`/api/collab/runs/${runId}/merge`, {
+      method: "POST",
+      body: JSON.stringify({ strategy }),
+    }),
+
+  discardCollabRun: (runId: string) =>
+    request<CollabRunDetail>(`/api/collab/runs/${runId}/discard`, { method: "POST" }),
+
+  sendBackCollabRun: (
+    runId: string,
+    payload: { target_step_order: number; feedback: string; rerun_verify?: boolean }
+  ) =>
+    request<CollabRunDetail>(`/api/collab/runs/${runId}/send-back`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getCollabReport: (runId: string) =>
+    request<CollabReportResponse>(`/api/collab/runs/${runId}/report`),
+
+  testWebhook: () =>
+    request<WebhookTestResponse>("/api/system/webhook/test", { method: "POST" }),
+
+  listWorkflows: () => request<WorkflowTemplateItem[]>("/api/workflows"),
+
+  createWorkflow: (payload: {
+    name: string;
+    description?: string;
+    category?: string;
+    verify_command?: string;
+    steps: WorkflowStepSpec[];
+  }) =>
+    request<WorkflowTemplateItem>("/api/workflows", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteWorkflow: (wfId: string) =>
+    request<{ deleted: boolean }>(`/api/workflows/${wfId}`, { method: "DELETE" }),
+
+  exportWorkflowYaml: (wfId: string) =>
+    request<{ id: string; yaml_text: string }>(`/api/workflows/${wfId}/yaml`),
+
+  importWorkflowYaml: (yamlText: string) =>
+    request<WorkflowTemplateItem>("/api/workflows/import-yaml", {
+      method: "POST",
+      body: JSON.stringify({ yaml_text: yamlText }),
+    }),
+
+  runWorkflow: (
+    wfId: string,
+    payload: {
+      goal: string;
+      conversation_id?: string | null;
+      repo_dir?: string | null;
+      mode?: CollabMode | null;
+      verify_command?: string | null;
+    }
+  ) =>
+    request<CollabRunDetail>(`/api/workflows/${wfId}/run`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };
+
+export function createCollabSocket(
+  runId: string,
+  onPayload: (data: {
+    kind: string;
+    run_id: string;
+    detail?: CollabRunDetail;
+    step_id?: string;
+    role?: string;
+    event_type?: string;
+    content?: string;
+  }) => void
+): WebSocket {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${window.location.host}/ws/collab/${runId}`);
+  ws.onmessage = (ev) => {
+    try {
+      const parsed = JSON.parse(ev.data);
+      onPayload(parsed);
+    } catch {
+      // ignore malformed ws frame
+    }
+  };
+  return ws;
+}
 
 export function createTaskSocket(
   taskId: string,

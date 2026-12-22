@@ -1,8 +1,20 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+import json
 
-from app.schemas import ChatMessage, ChatSendRequest, ChatSendResponse, ConversationSummary
+from fastapi import APIRouter, Body, HTTPException
+from fastapi.responses import StreamingResponse
+
+from app.schemas import (
+    ChatMessage,
+    ChatSendRequest,
+    ChatSendResponse,
+    ConversationCreateRequest,
+    ConversationMemberItem,
+    ConversationMembersUpdateRequest,
+    ConversationRenameRequest,
+    ConversationSummary,
+)
 from app.services import chat_service
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -14,8 +26,51 @@ async def list_conversations() -> list[ConversationSummary]:
 
 
 @router.post("/conversations", response_model=ConversationSummary)
-async def create_conversation(title: str = "新对话") -> ConversationSummary:
+async def create_conversation(
+    title: str = "新对话",
+    payload: ConversationCreateRequest | None = Body(default=None),
+) -> ConversationSummary:
+    if payload is not None:
+        return chat_service.create_conversation(title=payload.title or title, members=payload.members)
     return chat_service.create_conversation(title=title)
+
+
+@router.get("/conversations/{conversation_id}/members", response_model=list[ConversationMemberItem])
+async def get_conversation_members(conversation_id: str) -> list[ConversationMemberItem]:
+    if not chat_service.get_conversation(conversation_id):
+        raise HTTPException(status_code=404, detail="对话不存在")
+    return chat_service.get_conversation_members(conversation_id)
+
+
+@router.put("/conversations/{conversation_id}/members", response_model=ConversationSummary)
+async def update_conversation_members(
+    conversation_id: str,
+    payload: ConversationMembersUpdateRequest,
+) -> ConversationSummary:
+    try:
+        return chat_service.set_conversation_members(
+            conversation_id,
+            payload.members,
+            title=payload.title,
+            silent=payload.silent,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/conversations/{conversation_id}", response_model=ConversationSummary)
+async def rename_conversation(
+    conversation_id: str,
+    payload: ConversationRenameRequest,
+) -> ConversationSummary:
+    try:
+        return chat_service.rename_conversation(conversation_id, payload.title)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/conversations/{conversation_id}/messages", response_model=list[ChatMessage])
@@ -39,3 +94,21 @@ async def send_chat(req: ChatSendRequest) -> ChatSendResponse:
         return await chat_service.send_chat(req)
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/chat/stream")
+async def send_chat_stream(req: ChatSendRequest) -> StreamingResponse:
+    """SSE 流式发送接口：先推 user_saved，再按回复完成先后逐条推送 assistant_message。"""
+    async def event_gen():
+        async for payload in chat_service.send_chat_stream(req):
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

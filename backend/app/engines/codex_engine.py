@@ -17,6 +17,17 @@ def _require_codex() -> str:
     return binary
 
 
+def split_codex_model_effort(model_spec: str) -> tuple[str, str]:
+    """将 'gpt-6.3-astra@high' 或 '@xhigh' 拆分为 (base_model, reasoning_effort)。"""
+    spec = (model_spec or "").strip()
+    if not spec:
+        return "", ""
+    if "@" in spec:
+        base, effort = spec.rsplit("@", 1)
+        return base.strip(), effort.strip()
+    return spec, ""
+
+
 def _parse_codex_json_line(line: str) -> RunnerEvent | None:
     text = line.strip()
     if not text:
@@ -88,8 +99,11 @@ class CodexBrainEngine(BrainEngine):
             "--output-last-message",
             str(output_path),
         ]
-        if model.strip():
-            cmd.extend(["--model", model.strip()])
+        base_model, effort = split_codex_model_effort(model)
+        if base_model:
+            cmd.extend(["--model", base_model])
+        if effort:
+            cmd.extend(["-c", f"model_reasoning_effort={effort}"])
         cmd.append("-")
 
         try:
@@ -153,8 +167,11 @@ class CodexAgentRunner(AgentRunner):
         ]
         if sandbox == "workspace-write":
             cmd.append("--full-auto")
-        if model.strip():
-            cmd.extend(["--model", model.strip()])
+        base_model, effort = split_codex_model_effort(model)
+        if base_model:
+            cmd.extend(["--model", base_model])
+        if effort:
+            cmd.extend(["-c", f"model_reasoning_effort={effort}"])
         cmd.append("-")
 
         yield RunnerEvent(event_type="status", content=f"正在启动 Codex (目录: {target_dir}, 沙箱: {sandbox})")

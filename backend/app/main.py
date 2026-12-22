@@ -7,10 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import REPO_ROOT, load_settings
+from app.config import APP_NAME, APP_VERSION, REPO_ROOT, load_settings
 from app.db import init_db
-from app.routers import chat, memory, system, tasks
-from app.services import memory_service, persona_service
+from app.routers import chat, collab, memory, system, tasks, workflows
+from app.services import memory_service, persona_service, workflow_service
 
 WEB_DIST_DIR = REPO_ROOT / "web" / "dist"
 
@@ -21,14 +21,15 @@ async def lifespan(_: FastAPI):
     load_settings()
     persona_service.load_persona()
     memory_service.sync_markdown()
+    workflow_service.ensure_builtin_workflows()
     yield
 
 
 def create_app() -> FastAPI:
     app = FastAPI(
-        title="Partner API",
-        description="White-box personal second brain & AI agent orchestrator.",
-        version="0.1.0",
+        title=APP_NAME,
+        description="基于白盒记忆与 Git Worktree 隔离分支的多智能体自主协作开发平台（V1.0）。",
+        version=APP_VERSION,
         lifespan=lifespan,
     )
 
@@ -44,6 +45,8 @@ def create_app() -> FastAPI:
     app.include_router(chat.router)
     app.include_router(memory.router)
     app.include_router(tasks.router)
+    app.include_router(collab.router)
+    app.include_router(workflows.router)
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:

@@ -1,7 +1,7 @@
 {
-  "name": "Partner · 私人第二大脑",
-  "short_name": "Partner",
-  "description": "开源、白盒记忆、克制务实的私人第二大脑与 AI 工程总控台",
+  "name": "多智能体自主协作开发平台 V1.0",
+  "short_name": "多Agent协作",
+  "description": "基于白盒记忆与 Git Worktree 隔离分支的多智能体自主协作开发平台",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#F7F7F5",

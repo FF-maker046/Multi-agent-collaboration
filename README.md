@@ -1,30 +1,27 @@
-# Partner (`Multi-agent-collaboration`)
+# 多智能体自主协作开发平台 V1.0 (`Multi-agent-collaboration`)
 
-> 开源、白盒记忆、克制务实的个人第二大脑与 AI 工程总控台（面向 Windows 与 Android）。
+> 基于白盒记忆与 Git Worktree 隔离分支的单聊天框多智能体自主协作开发平台（面向 Windows 与 Android）。
 >
-> *An open-source, white-box personal second brain & AI agent orchestrator (Codex / Antigravity) for Windows & Android.*
+> *An open-source, white-box multi-agent autonomous coding collaboration platform with Git Worktree isolation (V1.0).*
 
 ---
 
 ## 核心特性
 
-1. **白盒三层记忆（White-box Memory）**
-   - 记忆拆分为**长期画像**、**活跃项目与待办**、**知识碎片**三层，支持中英文混合检索，完全可见、可修改、可置顶、可撤销。
-   - 默认基于本地 SQLite 存储，并自动同步导出为纯文本 Markdown 文件（`data/memory/profile.md`、`active_tasks.md`、`knowledge.md`），可直接用 Obsidian 或记事本打开。
+1. **单聊天框多智能体自主协作（V1.0 新增）**
+   - 内置原创轻量多智能体编排内核（`backend/app/orchestration/`）：角色注册表（`planner` 架构规划师、`coder` 核心开发工程师、`reviewer` 测试与审查员、`integrator` 交付汇总员）、结构化交接协议、可组合非阻塞终止条件与波次调度状态机。
+   - **默认模式 A（全自动隔离执行待合并）**：主大脑拆解分工后自动在 Git Worktree 隔离分支完成全部协作步骤并提交检查点，完成后在聊天框展示 Diff 与提交记录，由你一键合并或丢弃。
+   - **模式 B（先看分工计划再开跑）**：先在聊天框渲染分工计划卡片，经你点击「批准开跑」后再创建隔离分支并执行；支持在原隔离分支「继续修改」追加反馈迭代。
 
-2. **三合一灵活大脑引擎（BYO Brain）**
-   - **Antigravity CLI（`agy`）**：免额外 API Key，直接复用你 Antigravity 账号里的 Claude / Gemini 额度。
-   - **Codex CLI（`codex`）**：免额外 API Key，直接复用本机已登录的 Codex。
-   - **通用 OpenAI 兼容接口 / 离线演示模式**：兼容 OpenAI、DeepSeek、本地 Ollama 等，可在设置页随时切换。
-   - 沟通风格全部外置在 `data/persona.md`，默认克制直白，可在界面直接编辑保存。
+2. **Git Worktree 隔离分支与安全合并闭环（V1.0 新增）**
+   - 1 次协作对应 1 个独立 Worktree 目录（`data/worktrees/<run_id>`）与 1 条临时分支（`agent-collab/<run_id>`），主工作区零污染，完整兼容含空格路径。
+   - 一键合并前自动校验主工作区是否干净；遇冲突自动执行 `git merge --abort` 回滚保护并保留隔离分支。
 
-3. **AI 编程总控台（Codex & Antigravity）**
-   - 统一调度本机 **Codex** 与 **Antigravity** 执行仓库任务，采用 **“生成任务单 → 人工批准 → 后台异步流式执行 → 一键中止”** 的安全工作流。
-   - 实时通过 WebSocket 回传思考、命令执行与输出结果。
+3. **白盒三层记忆（White-box Memory）**
+   - 记忆拆分为**长期画像**、**活跃项目与待办**、**知识碎片**三层，支持中英文混合检索，完全可见、可修改、可置顶、可撤销，自动同步导出为纯文本 Markdown。
 
-4. **轻量私有、双端协同**
-   - 平时待机仅占百兆级内存，所有个人数据保留在本地 `data/`（默认被 `.gitignore` 忽略，不会上传仓库）。
-   - Windows 电脑端与 Android 手机端（局域网 PWA 添加到主屏幕）共享同一套轻量服务端。
+4. **三合一灵活大脑引擎（BYO Brain）**
+   - 支持 **Antigravity CLI（`agy`）**、**Codex CLI（`codex`）**、**通用 OpenAI 兼容接口** 与 **离线演示模式（`mock`）**，沟通风格外置在 `data/persona.md`。
 
 ---
 
