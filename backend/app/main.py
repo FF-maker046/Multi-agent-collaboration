@@ -7,12 +7,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.config import APP_NAME, APP_VERSION, REPO_ROOT, load_settings
+from app.config import APP_NAME, APP_VERSION, get_web_dist_dir, load_settings
 from app.db import init_db
 from app.routers import chat, collab, memory, system, tasks, workflows
 from app.services import memory_service, persona_service, workflow_service
 
-WEB_DIST_DIR = REPO_ROOT / "web" / "dist"
+WEB_DIST_DIR = get_web_dist_dir()
 
 
 @asynccontextmanager

@@ -5,15 +5,46 @@ import os
 import re
 import shutil
 import socket
+import sys
 import tomllib
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Literal
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+
+def is_frozen_app() -> bool:
+    """判断当前是否运行在 PyInstaller 打包后的独立桌面应用中。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_bundle_root() -> Path:
+    """解析只读资源根目录（打包态为 _MEIPASS，开发态为仓库根目录）。"""
+    if is_frozen_app():
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    return Path(__file__).resolve().parents[2]
+
+
+def get_default_workdir() -> Path:
+    """解析默认项目工作目录（打包态使用用户主目录，开发态使用仓库根目录）。"""
+    if is_frozen_app():
+        return Path.home()
+    return Path(__file__).resolve().parents[2]
+
+
+def get_web_dist_dir() -> Path:
+    """解析前端静态产物目录。"""
+    if is_frozen_app():
+        cand = get_bundle_root() / "web_dist"
+        if cand.exists():
+            return cand
+        return Path(sys.executable).resolve().parent / "web_dist"
+    return Path(__file__).resolve().parents[2] / "web" / "dist"
+
+
+REPO_ROOT = get_default_workdir()
 
 APP_NAME = "多智能体自主协作开发平台"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 BrainEngineType = Literal["agy", "codex", "claude", "deepseek", "openai", "mock"]
 TaskEngineType = Literal["codex", "agy", "claude", "deepseek", "mock"]
@@ -21,9 +52,19 @@ CollabModeType = Literal["auto", "plan_first"]
 
 
 def get_data_dir() -> Path:
-    """解析运行时数据目录，优先使用 PARTNER_DATA_DIR 环境变量。"""
+    """解析运行时数据目录：环境变量 > 便携版同级 data/ > LOCALAPPDATA > 仓库 data/。"""
     override = os.environ.get("PARTNER_DATA_DIR", "").strip()
-    data_dir = Path(override) if override else (REPO_ROOT / "data")
+    if override:
+        data_dir = Path(override)
+    elif is_frozen_app():
+        exe_dir = Path(sys.executable).resolve().parent
+        if (exe_dir / "portable.flag").exists():
+            data_dir = exe_dir / "data"
+        else:
+            local_base = Path(os.environ.get("LOCALAPPDATA") or str(Path.home()))
+            data_dir = local_base / "MultiAgentCollab" / "data"
+    else:
+        data_dir = REPO_ROOT / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "memory").mkdir(parents=True, exist_ok=True)
     return data_dir
@@ -290,7 +331,7 @@ class PartnerSettings:
     openai_model: str = "gpt-4o-mini"
     auto_extract_memory: bool = True
     default_task_engine: TaskEngineType = "codex"
-    default_workdir: str = str(REPO_ROOT)
+    default_workdir: str = str(get_default_workdir())
     require_task_approval: bool = True
     default_collab_mode: CollabModeType = "auto"
     worktree_auto_cleanup: bool = True
@@ -315,7 +356,7 @@ def _default_settings() -> PartnerSettings:
     return PartnerSettings(
         brain_engine=brain,
         default_task_engine=task_engine,
-        default_workdir=str(REPO_ROOT),
+        default_workdir=str(get_default_workdir()),
     )
 
 
@@ -338,7 +379,7 @@ def load_settings() -> PartnerSettings:
                 merged[key] = raw[key]
         workdir_val = str(merged.get("default_workdir") or "").strip()
         if not workdir_val or not Path(workdir_val).exists():
-            merged["default_workdir"] = str(REPO_ROOT)
+            merged["default_workdir"] = str(get_default_workdir())
         if merged.get("default_collab_mode") not in ("auto", "plan_first"):
             merged["default_collab_mode"] = "auto"
         return PartnerSettings(**merged)

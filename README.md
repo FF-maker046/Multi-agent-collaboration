@@ -9,7 +9,13 @@
 <p>微信式多 Agent 群聊 × 可复用 SOP 工作流 × Git Worktree 隔离交付 · 原生支持 Windows 免 WSL2</p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-V1.1-18181b?style=flat-square" alt="Version V1.1" />
+  <a href="https://github.com/FF-maker046/Multi-agent-collaboration/releases/latest">
+    <img src="https://img.shields.io/badge/Download-Windows%20Desktop%20(x64)-18181b?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows" />
+  </a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Version-V1.1.0-18181b?style=flat-square" alt="Version V1.1.0" />
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white" alt="React 19" />
@@ -135,7 +141,15 @@ flowchart LR
 
 ## ⚡ 快速启动
 
-### 方式 1：Windows 一键启动（推荐）
+### 方式 0：直接下载 Windows 桌面应用（推荐，免装 Python / Node.js）
+
+前往 **[GitHub Releases 最新版本](https://github.com/FF-maker046/Multi-agent-collaboration/releases/latest)** 下载：
+- **`MultiAgentCollab-Setup-v1.1.0-win64.exe`（安装版）**：免管理员权限安装向导，支持桌面快捷方式与卸载，数据存放在 `%LOCALAPPDATA%\MultiAgentCollab\data`。
+- **`MultiAgentCollab-Portable-v1.1.0-win64.zip`（绿色便携版）**：解压后双击 `MultiAgentCollab.exe` 即用，数据保存在程序同级 `data/` 目录。
+
+> 桌面版内置独立后端并复用 Windows 自带 Edge WebView2 内核打开原生窗口（无地址栏）；如无 WebView2 会自动回退默认浏览器。
+
+### 方式 1：Windows 源码一键启动
 双击运行 [scripts/start.bat](scripts/start.bat)（或在 PowerShell 执行 `./scripts/start.ps1`），自动检测环境、构建前端并监听 `8765` 端口：
 - **电脑端**：打开 `http://127.0.0.1:8765`
 - **手机端 PWA**：连接同一 Wi-Fi 后用浏览器打开终端打印的 `http://<电脑IP>:8765`，选择 **「添加到主屏幕」** 即可全屏使用。

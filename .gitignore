@@ -15,6 +15,9 @@ build/
 .expo/
 *.log
 *.tsbuildinfo
+release-assets/
+desktop/build/
+desktop/dist/
 
 # Personal data & secrets (never commit local user memory or credentials)
 data/
