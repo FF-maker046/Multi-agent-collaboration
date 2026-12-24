@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { mergeBlockReason } from "../mergeReview";
 import { api } from "../api";
 import type {
   CollabDiffResponse,
@@ -155,6 +156,7 @@ export function InspectorDrawer({
   }, [run?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadDiff = useCallback(async (runId: string) => {
+    setDiffData(null);
     setDiffLoading(true);
     setErrorMsg("");
     try {
@@ -199,12 +201,15 @@ export function InspectorDrawer({
     }
   };
 
+  const mergeBlock = run ? mergeBlockReason(run, diffData) : "";
+
   const handleMerge = async () => {
+    if (!diffData || mergeBlock) return;
     if (!run) return;
     setBusy(true);
     setErrorMsg("");
     try {
-      await api.mergeCollabRun(run.id, "no-ff");
+      await api.mergeCollabRun(run.id, diffData);
       const updated = await api.getCollabRun(run.id);
       onDetailChange(updated);
     } catch (err) {
@@ -426,6 +431,8 @@ export function InspectorDrawer({
                         <Square size={12} /> 中止
                       </button>
                     )}
+                    {run.error && <div className="collab-step-error">{run.error}</div>}
+                    {mergeBlock && !diffLoading && <small>{mergeBlock}</small>}
                     {(run.status === "awaiting_merge" || run.status === "failed") && (
                       <>
                         {run.worktree_branch && (
@@ -466,7 +473,7 @@ export function InspectorDrawer({
                           <button
                             type="button"
                             className="btn btn-success btn-sm"
-                            disabled={busy}
+                            disabled={busy || diffLoading || !!mergeBlock}
                             onClick={() => void handleMerge()}
                           >
                             <GitMerge size={12} /> 合并主分支

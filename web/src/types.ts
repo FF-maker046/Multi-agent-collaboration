@@ -315,6 +315,7 @@ export interface CollabRunItem {
   changed_files: string[];
   merge_commit_sha: string;
   verify_command?: string;
+  verify_commit_sha: string;
   verify_exit_code?: number | null;
   verify_duration_ms?: number;
   verify_output?: string;
@@ -330,6 +331,9 @@ export interface CollabRunDetail {
 }
 
 export interface CollabDiffResponse {
+  head_sha: string;
+  base_sha: string;
+  dirty_status: string;
   run_id: string;
   base_branch: string;
   worktree_branch: string;

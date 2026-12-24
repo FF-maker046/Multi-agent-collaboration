@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
+import { mergeBlockReason } from "../mergeReview";
 import { api } from "../api";
 import type { CollabDiffResponse, CollabRunDetail } from "../types";
 
@@ -86,6 +87,7 @@ export function CollabRunCard({ detail, onDetailChange, onInspect }: Props) {
       return;
     }
     setShowDiff(true);
+    setDiffData(null);
     setDiffLoading(true);
     setActionErr("");
     try {
@@ -98,11 +100,14 @@ export function CollabRunCard({ detail, onDetailChange, onInspect }: Props) {
     }
   };
 
+  const mergeBlock = run ? mergeBlockReason(run, showDiff ? diffData : null) : "";
+
   const handleMerge = async () => {
+    if (!diffData || mergeBlock) return;
     setBusy(true);
     setActionErr("");
     try {
-      await api.mergeCollabRun(run.id, "no-ff");
+      await api.mergeCollabRun(run.id, diffData);
       const updated = await api.getCollabRun(run.id);
       onDetailChange(updated);
       setShowDiff(false);
@@ -207,6 +212,7 @@ export function CollabRunCard({ detail, onDetailChange, onInspect }: Props) {
           {run.summary}
         </div>
       )}
+      {mergeBlock && !diffLoading && <small>{mergeBlock}</small>}
       {run.error && <div className="collab-step-error">{run.error}</div>}
       {actionErr && <div className="collab-step-error">{actionErr}</div>}
 
@@ -299,7 +305,7 @@ export function CollabRunCard({ detail, onDetailChange, onInspect }: Props) {
               <button
                 type="button"
                 className="btn btn-success btn-sm"
-                disabled={busy}
+                disabled={busy || diffLoading || !!mergeBlock}
                 onClick={() => void handleMerge()}
               >
                 <GitMerge size={13} /> 一键合并到 {run.base_branch || "main"}

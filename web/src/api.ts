@@ -322,10 +322,10 @@ export const api = {
   getCollabDiff: (runId: string) =>
     request<CollabDiffResponse>(`/api/collab/runs/${runId}/diff`),
 
-  mergeCollabRun: (runId: string, strategy: "no-ff" | "squash" = "no-ff") =>
+  mergeCollabRun: (runId: string, review: CollabDiffResponse, strategy: "no-ff" | "squash" = "no-ff") =>
     request<CollabMergeResult>(`/api/collab/runs/${runId}/merge`, {
       method: "POST",
-      body: JSON.stringify({ strategy }),
+      body: JSON.stringify({ strategy, head_sha: review.head_sha, base_sha: review.base_sha }),
     }),
 
   discardCollabRun: (runId: string) =>

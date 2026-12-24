@@ -93,15 +93,35 @@ async def test_collab_mode_a_auto_worktree_diff_and_merge(tmp_path: Path):
         assert "collab_notes.md" in diff_data["diff"]
         assert len(diff_data["commits"]) >= 1
 
+        review = {key: diff_data[key] for key in ("head_sha", "base_sha")}
+        url = f"/api/collab/runs/{run_id}"
+        assert (await client.post(url + "/merge", json={})).status_code == 409
+        for key in review:
+            stale = {**review, key: "0" * 40}
+            assert (await client.post(url + "/merge", json=stale)).status_code == 409
+
+        wt = Path(finished.run.worktree_path)
+        artifact = wt / "artifact.txt"
+        artifact.write_text("not reviewed", encoding="utf-8")
+        for staged in (False, True):
+            if staged:
+                subprocess.run(["git", "add", artifact.name], cwd=wt, check=True)
+            preview = (await client.get(url + "/diff")).json()
+            assert artifact.name in preview["dirty_status"]
+            assert (await client.post(url + "/merge", json=review)).status_code == 409
+            assert artifact.exists() and not (repo_dir / artifact.name).exists()
+        subprocess.run(["git", "restore", "--staged", artifact.name], cwd=wt, check=True)
+        artifact.unlink()
+
         # 安全保护测试：主工作区存在未提交改动时必须拒绝合并
         dirty_file = repo_dir / "dirty.txt"
         dirty_file.write_text("uncommitted", encoding="utf-8")
-        blocked_merge = await client.post(f"/api/collab/runs/{run_id}/merge", json={"strategy": "no-ff"})
+        blocked_merge = await client.post(f"/api/collab/runs/{run_id}/merge", json=review)
         assert blocked_merge.status_code == 409
         dirty_file.unlink()
 
         # 一键合并到主分支
-        merge_resp = await client.post(f"/api/collab/runs/{run_id}/merge", json={"strategy": "no-ff"})
+        merge_resp = await client.post(f"/api/collab/runs/{run_id}/merge", json=review)
         assert merge_resp.status_code == 200
         merge_data = merge_resp.json()
         assert merge_data["run"]["status"] == "merged"
@@ -909,6 +929,18 @@ async def test_verify_gate_send_back_and_markdown_report(tmp_path: Path):
         assert "硬性脚本验收门禁" in md
         assert "GATE_PASS" in md
         assert "执行节点明细" in md
+        url = f"/api/collab/runs/{run_id}"
+        preview = (await client.get(url + "/diff")).json()
+        assert preview["head_sha"] == done2.run.verify_commit_sha
+        skipped = await client.post(url + "/send-back", json={
+            "target_step_order": 2, "feedback": "revise again", "rerun_verify": False,
+        })
+        assert skipped.json()["run"]["verify_exit_code"] is None
+        latest = await collab_service.wait_for_run(run_id)
+        assert latest.run.status == "failed"
+        assert latest.run.verify_exit_code is None and latest.run.verify_commit_sha == ""
+        assert latest.run.verify_duration_ms == 0 and not latest.run.verify_output
+        assert (await client.post(url + "/merge", json=preview)).status_code == 400
 
         # 清理隔离分支
         await client.post(f"/api/collab/runs/{run_id}/discard")
@@ -951,3 +983,46 @@ async def test_concurrency_setting_and_webhook_validation(tmp_path: Path):
         av_clear = await client.put("/api/system/settings", json={"user_avatar": ""})
         assert av_clear.status_code == 200
         assert av_clear.json()["user_avatar"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["exit 7", "echo PASS", "echo temp > artifact.txt", "echo OK"])
+async def test_only_verified_commit_can_merge(tmp_path: Path, command: str):
+    repo = _init_temp_git_repo(tmp_path)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()), base_url="http://testserver") as client:
+        result = await client.post("/api/collab/runs", json={
+            "title": "gate", "goal": "check merge", "repo_dir": str(repo), "mode": "auto",
+            "verify_command": command,
+            "steps": [{"role": "coder", "title": "code", "engine": "mock",
+                       "sandbox": "workspace-write", "wave": 1, "prompt": "code"}],
+        })
+        uid = result.json()["run"]["id"]
+        url = f"/api/collab/runs/{uid}"
+        done = await collab_service.wait_for_run(uid)
+        preview = (await client.get(url + "/diff")).json()
+        if command == "echo temp > artifact.txt":
+            assert done.run.verify_commit_sha == ""
+        else:
+            assert done.run.verify_commit_sha == preview["head_sha"]
+        if command == "exit 7":
+            assert done.run.status == "failed" and done.run.verify_exit_code == 7
+            assert (await client.post(url + "/merge", json=preview)).status_code == 400
+        elif command == "echo temp > artifact.txt":
+            assert done.run.status == "failed" and done.run.verify_exit_code is None
+            assert "artifact.txt" in preview["dirty_status"]
+            assert (await client.post(url + "/merge", json=preview)).status_code == 400
+            assert not (repo / "artifact.txt").exists()
+        elif command == "echo OK":
+            review = {k: preview[k] for k in ("head_sha", "base_sha")}
+            merged = await client.post(url + "/merge", json={**review, "strategy": "squash"})
+            assert merged.status_code == 200 and (repo / "collab_notes.md").exists()
+            return
+        else:
+            assert done.run.status == "awaiting_merge"
+            wt = Path(done.run.worktree_path)
+            subprocess.run(["git", "commit", "--allow-empty", "-m", "later"], cwd=wt, check=True)
+            updated = (await client.get(url + "/diff")).json()
+            for data in (preview, updated):
+                assert (await client.post(url + "/merge", json=data)).status_code == 409
+        assert not (repo / "collab_notes.md").exists()
+        await client.post(url + "/discard")

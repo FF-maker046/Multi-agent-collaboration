@@ -344,6 +344,7 @@ def _migrate_v11_columns(conn: sqlite3.Connection) -> None:
     add_run_cols = [
         ("verify_command", "TEXT NOT NULL DEFAULT ''"),
         ("verify_exit_code", "INTEGER"),
+        ("verify_commit_sha", "TEXT NOT NULL DEFAULT ''"),
         ("verify_duration_ms", "INTEGER NOT NULL DEFAULT 0"),
         ("verify_output", "TEXT NOT NULL DEFAULT ''"),
     ]

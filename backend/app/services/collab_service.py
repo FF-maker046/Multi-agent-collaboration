@@ -154,6 +154,7 @@ def _row_to_run(row: sqlite3.Row) -> CollabRunItem:
         changed_files=[str(x) for x in changed_files],
         merge_commit_sha=row["merge_commit_sha"] or "",
         verify_command=row["verify_command"] if "verify_command" in row.keys() and row["verify_command"] else "",
+        verify_commit_sha=row["verify_commit_sha"],
         verify_exit_code=row["verify_exit_code"] if "verify_exit_code" in row.keys() else None,
         verify_duration_ms=int(row["verify_duration_ms"] or 0) if "verify_duration_ms" in row.keys() else 0,
         verify_output=row["verify_output"] if "verify_output" in row.keys() and row["verify_output"] else "",
@@ -688,8 +689,8 @@ async def _execute_collab_run(
 
         # 刷新 diff 统计
         diff_stat, changed_files = await _refresh_run_diff_snapshot(run_id)
-        finished_at = _now_iso()
         verify_note = ""
+        gate_error = ""
 
         # 硬性脚本验收门禁（仅当全部波次完成且配置了 verify_command）
         run_now = get_run(run_id)
@@ -702,17 +703,30 @@ async def _execute_collab_run(
             and run_now.worktree_path
             and Path(run_now.worktree_path).exists()
         ):
+            verified_sha = await worktree_service.clean_head(run_now.worktree_path)
             v_code, v_ms, v_out = await _run_verify_command(run_now.worktree_path, run_now.verify_command)
+            if v_code != 0:
+                gate_error = f"验收失败（exit={v_code}），请查看日志并驳回返工。"
+            else:
+                try:
+                    if await worktree_service.clean_head(run_now.worktree_path) != verified_sha:
+                        gate_error = "验收期间提交发生变化，请重新验收。"
+                except worktree_service.WorktreeError as exc:
+                    gate_error = str(exc)
+                if gate_error:
+                    # 脚本成功但代码已变化，保留日志，不能将其视为当前版本的通过记录。
+                    v_out = f"{v_out}\n[exit=0，验收已失效] {gate_error}"
+                    verified_sha = ""
             with db_session() as conn:
                 conn.execute(
                     """
                     UPDATE collab_runs
-                    SET verify_exit_code = ?, verify_duration_ms = ?, verify_output = ?
+                    SET verify_commit_sha = ?, verify_exit_code = ?, verify_duration_ms = ?, verify_output = ?
                     WHERE id = ?
                     """,
-                    (v_code, v_ms, v_out, run_id),
+                    (verified_sha, v_code if verified_sha else None, v_ms, v_out, run_id),
                 )
-            v_status = "通过" if v_code == 0 else "未通过"
+            v_status = "未通过" if gate_error else "通过"
             v_msg = _append_message(
                 run_id,
                 sender_role="system",
@@ -722,12 +736,12 @@ async def _execute_collab_run(
                 meta={"verify_exit_code": v_code, "verify_duration_ms": v_ms},
             )
             await _broadcast(run_id, {"kind": "message", "run_id": run_id, "message": v_msg.model_dump()})
-            verify_note = (
-                f"；脚本验收通过 (exit=0)"
-                if v_code == 0
-                else f"；硬性脚本验收未通过 (exit={v_code})，建议点击「驳回返工」"
-            )
+            if not gate_error:
+                verify_note = "；脚本验收通过 (exit=0)"
+        elif run_now and run_now.verify_command.strip():
+            gate_error = "当前版本尚未验收，请驳回返工并重新验收。"
 
+        finished_at = _now_iso()
         notify_title = ""
         notify_body = ""
         if decision.target == "cancelled" or run_id in _cancelled_runs:
@@ -736,14 +750,15 @@ async def _execute_collab_run(
                     "UPDATE collab_runs SET status = 'cancelled', summary = ?, finished_at = ? WHERE id = ?",
                     (decision.reason or "已中止", finished_at, run_id),
                 )
-        elif decision.target == "failed":
+        elif decision.target == "failed" or gate_error:
+            failure = decision.reason if decision.target == "failed" else gate_error
             with db_session() as conn:
                 conn.execute(
                     "UPDATE collab_runs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
-                    (decision.reason, finished_at, run_id),
+                    (failure, finished_at, run_id),
                 )
             notify_title = f"[协作失败] {run.title}"
-            notify_body = decision.reason
+            notify_body = failure
         else:
             file_count = len(changed_files)
             summary_text = (
@@ -894,7 +909,8 @@ async def followup_collab_run(run_id: str, req: CollabFollowUpRequest) -> Collab
             new_step_ids.append(rev_id)
 
         conn.execute(
-            "UPDATE collab_runs SET status = 'running', error = '' WHERE id = ?",
+            """UPDATE collab_runs SET status = 'running', error = '', summary = '', verify_exit_code = NULL, verify_commit_sha = '', verify_duration_ms = 0,
+                verify_output = '', finished_at = NULL WHERE id = ?""",
             (run_id,),
         )
 
@@ -973,6 +989,9 @@ async def get_collab_diff(run_id: str) -> CollabDiffResponse:
         changed_files=[CollabChangedFile(**f) for f in diff_sum.changed_files],
         commits=[CollabCommitItem(**c) for c in diff_sum.commits],
         diff=diff_sum.diff,
+        head_sha=diff_sum.head_sha,
+        base_sha=diff_sum.base_sha,
+        dirty_status=diff_sum.dirty_status,
         truncated=diff_sum.truncated,
     )
 
@@ -985,6 +1004,12 @@ async def merge_collab_run(run_id: str, req: CollabMergeRequest) -> CollabMergeR
         raise ValueError(f"当前状态 ({run.status}) 不允许合并")
 
     settings = load_settings()
+    if run.verify_command.strip() and (
+        run.verify_exit_code != 0 or not run.verify_commit_sha or run.verify_commit_sha != req.head_sha
+    ):
+        raise worktree_service.WorktreeError("当前提交没有通过验收，请驳回返工并重新验收。")
+    if not req.head_sha or not req.base_sha:
+        raise worktree_service.WorktreeError("请先查看最新 Diff 再合并。")
     do_cleanup = settings.worktree_auto_cleanup if req.cleanup is None else req.cleanup
 
     merge_sha, cleaned = await worktree_service.merge_worktree_branch(
@@ -992,6 +1017,8 @@ async def merge_collab_run(run_id: str, req: CollabMergeRequest) -> CollabMergeR
         run.base_branch,
         run.worktree_branch,
         run.worktree_path,
+        head_sha=req.head_sha,
+        base_sha=req.base_sha,
         strategy=req.strategy,
         auto_cleanup=do_cleanup,
         commit_message=f"merge(collab): {run.title} [{run.id}]",
@@ -1079,14 +1106,15 @@ async def send_back_collab_run(run_id: str, req: CollabSendBackRequest) -> Colla
             conn.execute(
                 """
                 UPDATE collab_steps
-                SET status = 'pending', output_summary = '', error = '', duration_ms = 0,
+                SET status = 'pending', output_summary = '', error = '', commit_sha = '', duration_ms = 0,
                     started_at = NULL, finished_at = NULL
                 WHERE id = ?
                 """,
                 (sid,),
             )
         conn.execute(
-            "UPDATE collab_runs SET status = 'running', error = '', summary = ? WHERE id = ?",
+            """UPDATE collab_runs SET status = 'running', error = '', summary = ?, verify_exit_code = NULL, verify_commit_sha = '', verify_duration_ms = 0,
+                verify_output = '', finished_at = NULL WHERE id = ?""",
             (f"已驳回至步骤 #{req.target_step_order} 返工中…", run_id),
         )
 
@@ -1158,6 +1186,7 @@ def build_collab_report(run_id: str) -> CollabReportResponse:
                 "## 硬性脚本验收门禁",
                 "",
                 f"- **验收命令**：`{run.verify_command}`",
+                f"- **验收提交**：`{run.verify_commit_sha or '无有效记录'}`",
                 f"- **退出码**：`{run.verify_exit_code if run.verify_exit_code is not None else '未执行'}`",
                 f"- **耗时**：{run.verify_duration_ms / 1000:.1f}s",
                 "",

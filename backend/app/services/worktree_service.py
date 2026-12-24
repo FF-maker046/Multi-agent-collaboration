@@ -43,6 +43,9 @@ class DiffSummary:
     commits: list[dict[str, str]]
     diff: str
     truncated: bool
+    head_sha: str = ""
+    base_sha: str = ""
+    dirty_status: str = ""
 
 
 class WorktreeError(RuntimeError):
@@ -168,6 +171,16 @@ async def commit_checkpoint(worktree_path: str | Path, message: str) -> str | No
     return sha.strip() or None
 
 
+async def clean_head(path: str | Path) -> str:
+    if not path or not Path(path).is_dir():
+        raise WorktreeError("隔离工作树不存在，请检查目录。")
+    _, status, _ = await _run_git(["status", "--porcelain", "-uall"], cwd=path)
+    if status:
+        raise WorktreeError(f"隔离工作树存在未提交文件，请处理后刷新 Diff：{status[:500]}")
+    _, sha, _ = await _run_git(["rev-parse", "HEAD"], cwd=path)
+    return sha
+
+
 async def get_worktree_diff(
     repo_dir: str | Path,
     base_branch: str,
@@ -178,7 +191,6 @@ async def get_worktree_diff(
     repo_root = str(Path(repo_dir).resolve())
 
     # 如果 worktree 仍存在，确保先统计分支已提交内容
-    compare_ref = f"{base_branch}...{worktree_branch}"
     _, branch_exists, _ = await _run_git(
         ["show-ref", "--verify", f"refs/heads/{worktree_branch}"],
         cwd=repo_root,
@@ -195,8 +207,11 @@ async def get_worktree_diff(
             truncated=False,
         )
 
-    _, stat_out, _ = await _run_git(["diff", "--stat", compare_ref], cwd=repo_root, check=False)
-    _, name_status_out, _ = await _run_git(["diff", "--name-status", compare_ref], cwd=repo_root, check=False)
+    head_sha = branch_exists.split()[0]
+    _, base_sha, _ = await _run_git(["rev-parse", "--verify", f"refs/heads/{base_branch}"], cwd=repo_root)
+    compare_ref = f"{base_sha}...{head_sha}"
+    _, stat_out, _ = await _run_git(["diff", "--stat", compare_ref], cwd=repo_root)
+    _, name_status_out, _ = await _run_git(["diff", "--name-status", compare_ref], cwd=repo_root)
     changed_files: list[dict[str, str]] = []
     for line in name_status_out.splitlines():
         if not line.strip():
@@ -208,9 +223,8 @@ async def get_worktree_diff(
             changed_files.append({"status": "M", "path": line.strip()})
 
     _, log_out, _ = await _run_git(
-        ["log", "--format=%H%x09%h%x09%s", f"{base_branch}..{worktree_branch}"],
+        ["log", "--format=%H%x09%h%x09%s", f"{base_sha}..{head_sha}"],
         cwd=repo_root,
-        check=False,
     )
     commits: list[dict[str, str]] = []
     for line in log_out.splitlines():
@@ -218,13 +232,14 @@ async def get_worktree_diff(
         if len(parts) == 3:
             commits.append({"sha": parts[0], "short_sha": parts[1], "message": parts[2]})
 
-    _, diff_out, _ = await _run_git(["diff", compare_ref], cwd=repo_root, check=False)
+    _, diff_out, _ = await _run_git(["diff", compare_ref], cwd=repo_root)
 
-    # 若 worktree 仍有未提交改动，一并提示（正常情况下写入步骤已自动提交）
+    dirty_status = ""
     if worktree_path and Path(worktree_path).exists():
-        _, dirty_diff, _ = await _run_git(["diff"], cwd=worktree_path, check=False)
-        if dirty_diff.strip():
-            diff_out = (diff_out + "\n\n# [未提交工作树改动]\n" + dirty_diff).strip()
+        _, dirty_status, _ = await _run_git(["status", "--porcelain", "-uall"], cwd=worktree_path)
+        if dirty_status:
+            _, dirty_diff, _ = await _run_git(["diff", "HEAD"], cwd=worktree_path)
+            diff_out += f"\n\n# 未提交文件（阻止合并）\n{dirty_status}\n{dirty_diff}"
 
     truncated = False
     if len(diff_out) > MAX_DIFF_CHARS:
@@ -239,6 +254,9 @@ async def get_worktree_diff(
         commits=commits,
         diff=diff_out,
         truncated=truncated,
+        head_sha=head_sha,
+        base_sha=base_sha,
+        dirty_status=dirty_status,
     )
 
 
@@ -271,6 +289,8 @@ async def merge_worktree_branch(
     worktree_branch: str,
     worktree_path: str | Path,
     *,
+    head_sha: str,
+    base_sha: str,
     strategy: Literal["no-ff", "squash"] = "no-ff",
     auto_cleanup: bool = True,
     commit_message: str = "",
@@ -282,7 +302,7 @@ async def merge_worktree_branch(
     repo_root = str(Path(repo_dir).resolve())
 
     # 1) 若主工作区有未提交修改，拒绝合并以防覆盖用户代码
-    _, main_status, _ = await _run_git(["status", "--porcelain"], cwd=repo_root, check=False)
+    _, main_status, _ = await _run_git(["status", "--porcelain"], cwd=repo_root)
     if main_status.strip():
         raise WorktreeError(
             "主工作区存在未提交的本地修改，已拒绝自动合并。请先提交或暂存（git stash）后再点击合并。"
@@ -295,16 +315,13 @@ async def merge_worktree_branch(
             f"主仓库当前分支为 `{current_branch}`，与协作基线分支 `{base_branch}` 不一致，请切换回 `{base_branch}` 后合并。"
         )
 
-    # 3) 若 worktree 仍有未提交改动，先行兜底提交检查点
-    if worktree_path and Path(worktree_path).exists():
-        await commit_checkpoint(worktree_path, f"chore(collab): final snapshot before merge")
+    # 只合并已审阅的提交，不自动提交验收产物。
+    _, current_base, _ = await _run_git(["rev-parse", "HEAD"], cwd=repo_root)
+    _, current_head, _ = await _run_git(["rev-parse", "--verify", f"refs/heads/{worktree_branch}"], cwd=repo_root)
+    if current_base != base_sha or current_head != head_sha or await clean_head(worktree_path) != head_sha:
+        raise WorktreeError("主分支或协作分支已变化，请刷新 Diff 后重新审阅。")
 
-    # 4) 检查是否存在待合并提交
-    _, commits_out, _ = await _run_git(
-        ["log", "--oneline", f"{base_branch}..{worktree_branch}"],
-        cwd=repo_root,
-        check=False,
-    )
+    _, commits_out, _ = await _run_git(["log", "-1", "--oneline", f"{base_sha}..{head_sha}"], cwd=repo_root)
     if not commits_out.strip():
         cleaned = False
         if auto_cleanup:
@@ -317,7 +334,7 @@ async def merge_worktree_branch(
 
     if strategy == "squash":
         rc, _, merge_err = await _run_git(
-            ["merge", "--squash", worktree_branch],
+            ["merge", "--squash", head_sha],
             cwd=repo_root,
             check=False,
         )
@@ -328,7 +345,7 @@ async def merge_worktree_branch(
         await _run_git([*git_identity, "commit", "-m", msg], cwd=repo_root)
     else:
         rc, out, merge_err = await _run_git(
-            [*git_identity, "merge", "--no-ff", worktree_branch, "-m", msg],
+            [*git_identity, "merge", "--no-ff", head_sha, "-m", msg],
             cwd=repo_root,
             check=False,
         )

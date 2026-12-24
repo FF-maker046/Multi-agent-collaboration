@@ -431,6 +431,7 @@ class CollabRunItem(BaseModel):
     changed_files: list[str] = Field(default_factory=list)
     merge_commit_sha: str = ""
     verify_command: str = ""
+    verify_commit_sha: str = ""
     verify_exit_code: int | None = None
     verify_duration_ms: int = 0
     verify_output: str = ""
@@ -457,6 +458,9 @@ class CollabCommitItem(BaseModel):
 
 
 class CollabDiffResponse(BaseModel):
+    head_sha: str = ""
+    base_sha: str = ""
+    dirty_status: str = ""
     run_id: str
     base_branch: str
     worktree_branch: str
@@ -474,6 +478,8 @@ class CollabFollowUpRequest(BaseModel):
 
 
 class CollabMergeRequest(BaseModel):
+    head_sha: str = ""
+    base_sha: str = ""
     strategy: Literal["no-ff", "squash"] = "no-ff"
     cleanup: bool | None = None
 
