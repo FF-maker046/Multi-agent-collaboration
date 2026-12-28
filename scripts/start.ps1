@@ -7,7 +7,7 @@ $WebDir = Join-Path $RepoRoot "web"
 $WebDistIndex = Join-Path $WebDir "dist\index.html"
 
 if (-not (Test-Path $VenvPython)) {
-    Write-Host "[Partner] 未检测到虚拟环境，正在创建 Python .venv..." -ForegroundColor Cyan
+    Write-Host "[MultiAgentCollab] 未检测到虚拟环境，正在创建 Python .venv..." -ForegroundColor Cyan
     $pyExe = $null
     if (Test-Path "D:\Python\python.exe") {
         $pyExe = "D:\Python\python.exe"
@@ -23,7 +23,7 @@ if (-not (Test-Path $VenvPython)) {
 }
 
 if (-not (Test-Path $WebDistIndex)) {
-    Write-Host "[Partner] 正在构建前端界面..." -ForegroundColor Cyan
+    Write-Host "[MultiAgentCollab] 正在构建前端界面..." -ForegroundColor Cyan
     Push-Location $WebDir
     if (-not (Test-Path (Join-Path $WebDir "node_modules"))) {
         & npm.cmd install
@@ -36,7 +36,7 @@ $Port = if ($env:PARTNER_PORT) { $env:PARTNER_PORT } else { "8765" }
 
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Green
-Write-Host "  Partner 已启动" -ForegroundColor Green
+Write-Host "  多智能体自主协作开发平台 已启动" -ForegroundColor Green
 Write-Host "  电脑访问: http://127.0.0.1:$Port" -ForegroundColor Cyan
 try {
     $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |

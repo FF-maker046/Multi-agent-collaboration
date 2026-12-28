@@ -106,6 +106,7 @@ class CodexBrainEngine(BrainEngine):
             cmd.extend(["-c", f"model_reasoning_effort={effort}"])
         cmd.append("-")
 
+        proc: asyncio.subprocess.Process | None = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -130,7 +131,11 @@ class CodexBrainEngine(BrainEngine):
                 raise RuntimeError("Codex 未返回有效文本输出。")
             return BrainResult(text=reply, engine=self.name, model=model.strip())
         except asyncio.TimeoutError as exc:
+            await terminate_process_tree(proc)
             raise RuntimeError("Codex 响应超时（超过 180 秒）。") from exc
+        except asyncio.CancelledError:
+            await terminate_process_tree(proc)
+            raise
         finally:
             if output_path.exists():
                 output_path.unlink(missing_ok=True)

@@ -66,7 +66,8 @@ export const api = {
   getAgyModels: () =>
     request<{ installed: boolean; models: string[] }>("/api/system/agy/models"),
 
-  getModelCatalog: () => request<ModelCatalogResponse>("/api/system/models"),
+  getModelCatalog: (refresh = false) =>
+    request<ModelCatalogResponse>(refresh ? "/api/system/models?refresh=true" : "/api/system/models"),
 
   listAgents: () => request<AgentCatalogItem[]>("/api/system/agents"),
 
@@ -160,6 +161,7 @@ export const api = {
       reply_mode?: ReplyMode | null;
       workdir?: string | null;
       members?: ConversationMemberCreate[] | null;
+      signal?: AbortSignal;
     },
     onEvent: (
       evt:
@@ -184,6 +186,7 @@ export const api = {
     const res = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: options?.signal,
       body: JSON.stringify({
         message,
         conversation_id: conversationId ?? null,

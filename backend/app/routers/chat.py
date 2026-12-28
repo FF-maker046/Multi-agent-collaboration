@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app.schemas import (
@@ -97,11 +98,43 @@ async def send_chat(req: ChatSendRequest) -> ChatSendResponse:
 
 
 @router.post("/chat/stream")
-async def send_chat_stream(req: ChatSendRequest) -> StreamingResponse:
+async def send_chat_stream(req: ChatSendRequest, request: Request) -> StreamingResponse:
     """SSE 流式发送接口：先推 user_saved，再按回复完成先后逐条推送 assistant_message。"""
     async def event_gen():
-        async for payload in chat_service.send_chat_stream(req):
-            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+
+        async def _producer() -> None:
+            try:
+                async for item in chat_service.send_chat_stream(req):
+                    await queue.put(("data", item))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                await queue.put(("err", exc))
+            finally:
+                await queue.put(("eof", None))
+
+        producer_task = asyncio.create_task(_producer())
+        try:
+            while True:
+                try:
+                    kind, payload = await asyncio.wait_for(queue.get(), timeout=0.25)
+                except asyncio.TimeoutError:
+                    if await request.is_disconnected():
+                        producer_task.cancel()
+                        break
+                    continue
+
+                if kind == "eof":
+                    break
+                if kind == "err":
+                    yield f"data: {json.dumps({'event': 'error', 'detail': str(payload)}, ensure_ascii=False)}\n\n"
+                    break
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        finally:
+            if not producer_task.done():
+                producer_task.cancel()
+            await asyncio.gather(producer_task, return_exceptions=True)
 
     return StreamingResponse(
         event_gen(),

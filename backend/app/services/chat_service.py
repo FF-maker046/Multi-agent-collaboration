@@ -820,47 +820,54 @@ async def send_chat_stream(req: ChatSendRequest) -> AsyncIterator[dict[str, Any]
                 )
                 for idx, member in enumerate(target_members)
             ]
-            for fut in asyncio.as_completed(tasks):
-                try:
-                    m_obj, clean_reply, engine_name, model_used, item_ops, is_err, duration_ms, reply_to_sender = await fut
-                except Exception as exc:
-                    yield {"event": "error", "detail": str(exc)}
-                    return
+            try:
+                for fut in asyncio.as_completed(tasks):
+                    try:
+                        m_obj, clean_reply, engine_name, model_used, item_ops, is_err, duration_ms, reply_to_sender = await fut
+                    except Exception as exc:
+                        yield {"event": "error", "detail": str(exc)}
+                        return
 
-                created_memories = []
-                suggested_task = None
-                collab_run = None
-                if not ops_consumed and not is_err and item_ops:
-                    ops_consumed = True
-                    created_memories, suggested_task, collab_run = await _process_ops(
-                        item_ops, conv, user_msg, req, settings, group_members, mentioned_members
+                    created_memories = []
+                    suggested_task = None
+                    collab_run = None
+                    if not ops_consumed and not is_err and item_ops:
+                        ops_consumed = True
+                        created_memories, suggested_task, collab_run = await _process_ops(
+                            item_ops, conv, user_msg, req, settings, group_members, mentioned_members
+                        )
+
+                    meta = _build_assistant_meta(
+                        member=m_obj,
+                        engine_name=engine_name,
+                        model_used=model_used,
+                        is_err=is_err,
+                        created_memories=created_memories,
+                        suggested_task=suggested_task,
+                        collab_run=collab_run,
+                        duration_ms=duration_ms,
+                        reply_mode=reply_mode,
+                        reply_to_sender=reply_to_sender,
                     )
+                    saved_msg = _save_message(conv.id, "assistant", clean_reply, meta=meta)
+                    done_name = m_obj.display_name if m_obj else "助手"
+                    if done_name in pending_names:
+                        pending_names.remove(done_name)
 
-                meta = _build_assistant_meta(
-                    member=m_obj,
-                    engine_name=engine_name,
-                    model_used=model_used,
-                    is_err=is_err,
-                    created_memories=created_memories,
-                    suggested_task=suggested_task,
-                    collab_run=collab_run,
-                    duration_ms=duration_ms,
-                    reply_mode=reply_mode,
-                    reply_to_sender=reply_to_sender,
-                )
-                saved_msg = _save_message(conv.id, "assistant", clean_reply, meta=meta)
-                done_name = m_obj.display_name if m_obj else "助手"
-                if done_name in pending_names:
-                    pending_names.remove(done_name)
-
-                yield {
-                    "event": "assistant_message",
-                    "message": saved_msg.model_dump(),
-                    "pending_members": list(pending_names),
-                    "created_memories": [m.model_dump() for m in created_memories],
-                    "suggested_task": suggested_task.model_dump() if suggested_task else None,
-                    "collab_run": collab_run.model_dump() if collab_run else None,
-                }
+                    yield {
+                        "event": "assistant_message",
+                        "message": saved_msg.model_dump(),
+                        "pending_members": list(pending_names),
+                        "created_memories": [m.model_dump() for m in created_memories],
+                        "suggested_task": suggested_task.model_dump() if suggested_task else None,
+                        "collab_run": collab_run.model_dump() if collab_run else None,
+                    }
+            finally:
+                pending_tasks = [t for t in tasks if not t.done()]
+                for t in pending_tasks:
+                    t.cancel()
+                if pending_tasks:
+                    asyncio.ensure_future(asyncio.gather(*pending_tasks, return_exceptions=True))
     else:
         try:
             m_obj, clean_reply, engine_name, model_used, item_ops, is_err, duration_ms, reply_to_sender = await _invoke_single_member(

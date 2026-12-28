@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type {
   AgentCatalogItem,
   ConversationMemberCreate,
+  EngineModelCatalog,
   MemberEngineOption,
   SandboxMode,
 } from "../types";
@@ -14,6 +15,7 @@ interface Props {
   initialTitle: string;
   initialMembers: ConversationMemberCreate[];
   agents: AgentCatalogItem[];
+  modelCatalog?: Record<string, EngineModelCatalog>;
   onClose: () => void;
   onConfirm: (title: string, members: ConversationMemberCreate[]) => Promise<void>;
   onOpenAddAgent: () => void;
@@ -37,6 +39,7 @@ export function GroupMemberModal({
   initialTitle,
   initialMembers,
   agents,
+  modelCatalog,
   onClose,
   onConfirm,
   onOpenAddAgent,
@@ -45,6 +48,7 @@ export function GroupMemberModal({
   const [draft, setDraft] = useState<DraftEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [customModelUids, setCustomModelUids] = useState<Record<string, boolean>>({});
 
   const realAgents = agents.filter((a) => a.id !== "mock");
 
@@ -52,6 +56,7 @@ export function GroupMemberModal({
     if (!open) return;
     setTitle(initialTitle || "多智能体协作群");
     setErrorMsg("");
+    setCustomModelUids({});
     setDraft(
       initialMembers.map((m) => ({
         ...m,
@@ -289,12 +294,74 @@ export function GroupMemberModal({
                         <option value="read-only">RO 只读</option>
                         <option value="workspace-write">RW 可写</option>
                       </select>
-                      <input
-                        className="input mono-input selected-model-input"
-                        value={m.model ?? ""}
-                        onChange={(e) => updateDraft(m._uid, { model: e.target.value })}
-                        placeholder="模型（留空默认）"
-                      />
+                      {(() => {
+                        const engKey = m.engine && m.engine !== "default" ? m.engine : m.role;
+                        const options = modelCatalog?.[engKey]?.models ?? [];
+                        const currentModel = (m.model ?? "").trim();
+                        const knownMatch = options.some((opt) => {
+                          if (opt.id === currentModel) return true;
+                          if (engKey === "codex" && currentModel.includes("@")) {
+                            return opt.id === currentModel.split("@")[0];
+                          }
+                          if (opt.effort_mode === "suffix") {
+                            return Object.values(opt.effort_map || {}).includes(currentModel);
+                          }
+                          return false;
+                        });
+                        const showCustom =
+                          options.length === 0 ||
+                          Boolean(customModelUids[m._uid]) ||
+                          (currentModel.length > 0 && !knownMatch);
+
+                        if (showCustom) {
+                          return (
+                            <div style={{ display: "flex", alignItems: "center", gap: 4, flex: 1, minWidth: 96 }}>
+                              <input
+                                className="input mono-input selected-model-input"
+                                value={m.model ?? ""}
+                                onChange={(e) => updateDraft(m._uid, { model: e.target.value })}
+                                placeholder="模型（留空默认）"
+                              />
+                              {options.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="icon-btn-ghost"
+                                  title="切回候选模型下拉列表"
+                                  onClick={() => {
+                                    setCustomModelUids((prev) => ({ ...prev, [m._uid]: false }));
+                                    updateDraft(m._uid, { model: "" });
+                                  }}
+                                >
+                                  <X size={12} />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <select
+                            className="select mini-select selected-model-input"
+                            value={currentModel}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === "__custom__") {
+                                setCustomModelUids((prev) => ({ ...prev, [m._uid]: true }));
+                              } else {
+                                updateDraft(m._uid, { model: val });
+                              }
+                            }}
+                          >
+                            <option value="">默认模型</option>
+                            {options.map((opt) => (
+                              <option key={opt.id} value={opt.id}>
+                                {opt.label}
+                              </option>
+                            ))}
+                            <option value="__custom__">自定义模型…</option>
+                          </select>
+                        );
+                      })()}
                     </div>
                   </div>
                 ))

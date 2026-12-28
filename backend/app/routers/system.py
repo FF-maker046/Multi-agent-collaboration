@@ -189,6 +189,7 @@ async def update_settings(req: SettingsUpdateRequest) -> SettingsPublic:
         data["deepseek_api_key"] = req.deepseek_api_key.strip()
 
     saved = save_settings(PartnerSettings(**data))
+    agent_service.invalidate_model_catalog_cache()
     return _to_public_settings(saved)
 
 
@@ -219,9 +220,9 @@ async def get_agy_models() -> dict[str, object]:
 
 
 @router.get("/models", response_model=ModelCatalogResponse)
-async def get_model_catalog() -> ModelCatalogResponse:
-    """返回各引擎动态聚合的「基础模型 + 思考强度」目录。"""
-    return await agent_service.get_model_catalog()
+async def get_model_catalog(refresh: bool = False) -> ModelCatalogResponse:
+    """返回各引擎动态聚合的「基础模型 + 思考强度」目录（默认命中内存缓存，传 refresh=true 强制刷新）。"""
+    return await agent_service.get_model_catalog(force_refresh=refresh)
 
 
 @router.post("/webhook/test", response_model=WebhookTestResponse)

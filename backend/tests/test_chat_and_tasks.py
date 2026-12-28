@@ -15,7 +15,8 @@ async def test_api_end_to_end_chat_memory_and_tasks(tmp_path):
         # 1. Health & status
         r = await client.get("/api/health")
         assert r.status_code == 200
-        assert r.json() == {"status": "ok"}
+        assert r.json()["status"] == "ok"
+        assert r.json()["app"] == "multi-agent-collab"
 
         status_resp = await client.get("/api/system/status")
         assert status_resp.status_code == 200

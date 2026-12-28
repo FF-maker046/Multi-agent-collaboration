@@ -1,11 +1,11 @@
 {
-  "name": "多智能体自主协作开发平台 V1.0",
+  "name": "多智能体自主协作开发平台",
   "short_name": "多Agent协作",
   "description": "基于白盒记忆与 Git Worktree 隔离分支的多智能体自主协作开发平台",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F7F7F5",
-  "theme_color": "#2E4C52",
+  "background_color": "#09090b",
+  "theme_color": "#18181b",
   "icons": [
     {
       "src": "/icon.svg",

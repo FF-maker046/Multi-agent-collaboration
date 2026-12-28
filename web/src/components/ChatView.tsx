@@ -1,4 +1,4 @@
-import { Check, ChevronDown, CornerDownLeft, Cpu, ListTree, Loader2, Pencil, Send, SlidersHorizontal, User, Users, X } from "lucide-react";
+import { Check, ChevronDown, CornerDownLeft, Cpu, ListTree, Loader2, Pencil, Send, SlidersHorizontal, Square, User, Users, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type {
   ChatMessage,
@@ -13,6 +13,7 @@ import type {
 } from "../types";
 import { AgentIcon } from "./AgentIcon";
 import { CollabRunCard } from "./CollabRunCard";
+import { MarkdownContent } from "./MarkdownContent";
 
 interface Props {
   conversationId: string | null;
@@ -41,6 +42,7 @@ interface Props {
   onRenameConversation: (newTitle: string) => Promise<void>;
   onUpdateMemberModels: (updatedMembers: ConversationMemberCreate[]) => Promise<void>;
   onSend: (text: string) => Promise<void>;
+  onStop: () => void;
   onDeleteMemory: (memId: string) => Promise<void>;
   onApproveTask: (taskId: string) => Promise<void>;
   onRejectTask: (taskId: string) => Promise<void>;
@@ -58,7 +60,7 @@ const QUICK_COMMANDS = [
   },
   {
     code: "TODO",
-    label: "待办：整理多智能体自主协作开发平台 V1.0 的软著操作说明书截图。",
+    label: "待办：整理多智能体自主协作开发平台 V1.1 的软著操作说明书截图。",
   },
 ];
 
@@ -161,6 +163,7 @@ export function ChatView({
   onRenameConversation,
   onUpdateMemberModels,
   onSend,
+  onStop,
   onDeleteMemory,
   onApproveTask,
   onRejectTask,
@@ -170,6 +173,7 @@ export function ChatView({
   const [editingTitle, setEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(conversationTitle);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
+  const [popoverAlignRight, setPopoverAlignRight] = useState(false);
   const [customModeIdx, setCustomModeIdx] = useState<Record<number, boolean>>({});
   const [customDraft, setCustomDraft] = useState<Record<number, string>>({});
   const [savingModels, setSavingModels] = useState(false);
@@ -462,7 +466,9 @@ export function ChatView({
 
                 {msg.role === "user" ? (
                   <div className="msg-user-line">
-                    <div className={`msg-bubble ${isError ? "is-error" : ""}`}>{msg.content}</div>
+                    <div className={`msg-bubble ${isError ? "is-error" : ""}`}>
+                      {isError ? msg.content : <MarkdownContent content={msg.content} />}
+                    </div>
                     <button
                       type="button"
                       className="msg-user-avatar"
@@ -478,7 +484,9 @@ export function ChatView({
                     </button>
                   </div>
                 ) : (
-                  <div className={`msg-bubble ${isError ? "is-error" : ""}`}>{msg.content}</div>
+                  <div className={`msg-bubble ${isError ? "is-error" : ""}`}>
+                    {isError ? msg.content : <MarkdownContent content={msg.content} />}
+                  </div>
                 )}
 
                 {msg.role === "assistant" && (
@@ -646,7 +654,17 @@ export function ChatView({
                   <button
                     type="button"
                     className={`model-trigger-btn ${modelPopoverOpen ? "active" : ""}`}
-                    onClick={() => setModelPopoverOpen((v) => !v)}
+                    onClick={() => {
+                      if (!modelPopoverOpen && modelPickerRef.current) {
+                        const btnRect = modelPickerRef.current.getBoundingClientRect();
+                        const shell = modelPickerRef.current.closest(".composer-shell");
+                        const rightLimit = shell
+                          ? shell.getBoundingClientRect().right
+                          : window.innerWidth;
+                        setPopoverAlignRight(btnRect.left + 364 > rightLimit - 4);
+                      }
+                      setModelPopoverOpen((v) => !v);
+                    }}
                     title="先选模型，再选思考强度"
                   >
                     <SlidersHorizontal size={11} />
@@ -661,7 +679,7 @@ export function ChatView({
                   </button>
 
                   {modelPopoverOpen && (
-                    <div className="model-popover">
+                    <div className={`model-popover ${popoverAlignRight ? "align-right" : ""}`}>
                       <div className="model-popover-head">
                         <span>模型与思考强度</span>
                         <span className="modal-mono-muted">
@@ -782,14 +800,25 @@ export function ChatView({
                 }
               }}
             />
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={!input.trim() || sending}
-              onClick={() => void submit()}
-            >
-              <Send size={12} /> 发送
-            </button>
+            {sending ? (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={onStop}
+                title="停止当前回复"
+              >
+                <Square size={11} /> 停止
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={!input.trim()}
+                onClick={() => void submit()}
+              >
+                <Send size={12} /> 发送
+              </button>
+            )}
           </div>
         </div>
       </div>

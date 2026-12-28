@@ -130,6 +130,9 @@ class AgyBrainEngine(BrainEngine):
         except asyncio.TimeoutError as exc:
             await terminate_process_tree(proc)
             raise RuntimeError("Antigravity CLI 响应超时（超过 180 秒）。") from exc
+        except asyncio.CancelledError:
+            await terminate_process_tree(proc)
+            raise
 
         stdout_text = stdout_b.decode("utf-8", errors="replace").strip()
         stderr_text = stderr_b.decode("utf-8", errors="replace").strip()

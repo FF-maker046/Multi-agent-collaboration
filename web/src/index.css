@@ -2969,8 +2969,9 @@ code {
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 11.5px;
-  overflow-x: auto;
-  white-space: nowrap;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 .profile-install-log {
@@ -3165,13 +3166,17 @@ code {
   position: absolute;
   bottom: calc(100% + 6px);
   left: 0;
-  width: 372px;
-  max-width: 88vw;
+  width: min(364px, calc(100vw - 48px));
   background: var(--bg);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   z-index: 40;
   overflow: hidden;
+}
+
+.model-popover.align-right {
+  left: auto;
+  right: 0;
 }
 
 .model-popover-head {
@@ -3703,4 +3708,148 @@ code {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* === 轻量安全 Markdown 与代码块（纯 Zinc 石墨灰） === */
+.msg-bubble:has(.md-content) {
+  white-space: normal;
+}
+
+.md-content {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.58;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.md-p {
+  margin: 0;
+}
+
+.md-heading {
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+  margin-top: 2px;
+}
+
+.md-h1 {
+  font-size: 15.5px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 3px;
+}
+
+.md-h2 {
+  font-size: 14.5px;
+}
+
+.md-h3,
+.md-h4 {
+  font-size: 13.5px;
+}
+
+.md-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.md-quote {
+  margin: 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.md-hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 4px 0;
+}
+
+.md-inline-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
+.md-link {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+}
+
+.md-link:hover {
+  text-decoration-color: var(--text);
+}
+
+.md-codeblock {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--code-text);
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.md-code-lang {
+  color: #a1a1aa;
+  text-transform: lowercase;
+}
+
+.md-copy-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #d4d4d8;
+  border-radius: 3px;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.md-copy-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fafafa;
+}
+
+.md-code-pre {
+  margin: 0;
+  padding: 9px 11px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.md-code-pre code {
+  font-family: inherit;
+  color: var(--code-text);
 }

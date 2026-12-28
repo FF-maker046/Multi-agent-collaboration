@@ -28,7 +28,7 @@ async def lifespan(_: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(
         title=APP_NAME,
-        description="基于白盒记忆与 Git Worktree 隔离分支的多智能体自主协作开发平台（V1.0）。",
+        description=f"基于白盒记忆与 Git Worktree 隔离分支的多智能体自主协作开发平台（V{APP_VERSION}）。",
         version=APP_VERSION,
         lifespan=lifespan,
     )
@@ -50,7 +50,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "app": "multi-agent-collab", "version": APP_VERSION}
 
     if WEB_DIST_DIR.exists() and (WEB_DIST_DIR / "index.html").exists():
         assets_dir = WEB_DIST_DIR / "assets"

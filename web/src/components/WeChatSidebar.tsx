@@ -136,7 +136,7 @@ export function WeChatSidebar({
         <button
           type="button"
           className="wx-rail-brand"
-          title="多智能体自主协作开发平台 V1.0"
+          title="多智能体自主协作开发平台 V1.1"
           onClick={() => onTabChange("chat")}
         >
           <BrandMark size={19} />

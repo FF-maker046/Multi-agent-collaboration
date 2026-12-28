@@ -13,6 +13,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import time
 import uuid
 from datetime import datetime
 
@@ -46,6 +47,15 @@ from app.schemas import (
 )
 
 EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+
+_MODEL_CATALOG_TTL_SEC = 120.0
+_MODEL_CATALOG_CACHE: tuple[float, ModelCatalogResponse] | None = None
+
+
+def invalidate_model_catalog_cache() -> None:
+    """清空模型目录内存缓存，在安装 CLI、修改路径/设置或增删自定义 Agent 后调用。"""
+    global _MODEL_CATALOG_CACHE
+    _MODEL_CATALOG_CACHE = None
 
 
 def _group_agy_models(raw_models: list[str]) -> list[ModelOptionItem]:
@@ -100,8 +110,17 @@ def _group_agy_models(raw_models: list[str]) -> list[ModelOptionItem]:
     return items
 
 
-async def get_model_catalog() -> ModelCatalogResponse:
-    """聚合本机各引擎真实可用的「基础模型 + 思考强度」目录。"""
+async def get_model_catalog(force_refresh: bool = False) -> ModelCatalogResponse:
+    """聚合本机各引擎真实可用的「基础模型 + 思考强度」目录（带 120s 内存 TTL 缓存）。"""
+    global _MODEL_CATALOG_CACHE
+    now = time.monotonic()
+    if (
+        not force_refresh
+        and _MODEL_CATALOG_CACHE is not None
+        and (now - _MODEL_CATALOG_CACHE[0]) < _MODEL_CATALOG_TTL_SEC
+    ):
+        return _MODEL_CATALOG_CACHE[1].model_copy(deep=True)
+
     settings = load_settings()
     codex_def_model, codex_def_effort = read_codex_config_defaults()
     cached_codex = load_codex_models_cache()
@@ -181,7 +200,9 @@ async def get_model_catalog() -> ModelCatalogResponse:
             ],
         ),
     }
-    return ModelCatalogResponse(engines=engines)
+    result = ModelCatalogResponse(engines=engines)
+    _MODEL_CATALOG_CACHE = (time.monotonic(), result.model_copy(deep=True))
+    return result
 
 
 def _cli_install_spec(agent_id: str) -> tuple[str, list[str], str] | None:
@@ -435,6 +456,7 @@ async def install_builtin_agent(agent_id: str, timeout_sec: int = 180) -> AgentI
     if len(output_text) > 6000:
         output_text = "...(已截断前部输出)\n" + output_text[-6000:]
 
+    invalidate_model_catalog_cache()
     refreshed_list = list_builtin_agents()
     refreshed = next((a for a in refreshed_list if a.id == agent_id), refreshed_list[0])
     success = exit_code == 0 and refreshed.available
@@ -550,6 +572,7 @@ def create_custom_agent(req: CustomAgentCreateRequest) -> AgentCatalogItem:
         )
         row = conn.execute("SELECT * FROM custom_agents WHERE id = ?", (agent_id,)).fetchone()
     assert row is not None
+    invalidate_model_catalog_cache()
     return _row_to_custom_item(row)
 
 
@@ -610,13 +633,17 @@ def update_custom_agent(agent_id: str, req: CustomAgentUpdateRequest) -> AgentCa
         )
         row = conn.execute("SELECT * FROM custom_agents WHERE id = ?", (agent_id,)).fetchone()
     assert row is not None
+    invalidate_model_catalog_cache()
     return _row_to_custom_item(row)
 
 
 def delete_custom_agent(agent_id: str) -> bool:
     with db_session() as conn:
         cur = conn.execute("DELETE FROM custom_agents WHERE id = ?", (agent_id,))
-        return cur.rowcount > 0
+        deleted = cur.rowcount > 0
+    if deleted:
+        invalidate_model_catalog_cache()
+    return deleted
 
 
 def _match_custom_agent_id(member: ConversationMemberItem) -> str | None:

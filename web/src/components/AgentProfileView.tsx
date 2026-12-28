@@ -440,7 +440,7 @@ export function AgentProfileView({
         <div className="profile-actions">
           <button
             type="button"
-            className="btn btn-primary"
+            className={agent.available ? "btn btn-primary" : "btn"}
             onClick={() => void onStartDirectChat(agent)}
           >
             <MessageSquare size={14} /> 发消息（1v1 单聊）

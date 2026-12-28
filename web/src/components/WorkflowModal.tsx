@@ -299,11 +299,14 @@ export function WorkflowModal({
                   />
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 8 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 8, alignItems: "end" }}>
                   <div className="field">
-                    <label>硬性脚本验收命令（可选，退出码 0 才算通过）</label>
+                    <label title="在隔离 Worktree 内自动执行，退出码为 0 才进入待审阅合并">
+                      硬性验收命令（可选）
+                    </label>
                     <input
                       className="input mono-input"
+                      style={{ height: 32 }}
                       placeholder="例如：pytest 或 npm run build"
                       value={verifyCmd}
                       onChange={(e) => setVerifyCmd(e.target.value)}
@@ -313,6 +316,7 @@ export function WorkflowModal({
                     <label>启动模式</label>
                     <select
                       className="select"
+                      style={{ height: 32 }}
                       value={mode}
                       onChange={(e) => setMode(e.target.value as CollabMode)}
                     >

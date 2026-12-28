@@ -88,6 +88,7 @@ export default function App() {
   const [chatError, setChatError] = useState("");
   const [modelCatalog, setModelCatalog] = useState<Record<string, EngineModelCatalog>>({});
   const skipFetchConvIdRef = useRef<string | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -282,6 +283,9 @@ export default function App() {
     );
     setPendingResponders(initialPending);
 
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+
     let needRefreshMemories = false;
     let needRefreshTasks = false;
 
@@ -293,6 +297,7 @@ export default function App() {
           collab_mode: collabMode,
           reply_mode: replyMode,
           members: activeConvId ? undefined : draftMembers,
+          signal: controller.signal,
         },
         (evt) => {
           if (evt.event === "user_saved") {
@@ -340,12 +345,19 @@ export default function App() {
       if (needRefreshMemories) await loadMemories();
       if (needRefreshTasks) await loadTasks();
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : "发送失败");
+      if (!controller.signal.aborted) {
+        setChatError(err instanceof Error ? err.message : "发送失败");
+      }
     } finally {
+      chatAbortRef.current = null;
       setSending(false);
       setPendingResponders([]);
     }
   };
+
+  const handleStopSend = useCallback(() => {
+    chatAbortRef.current?.abort();
+  }, []);
 
   const handleNewChat = () => {
     setGroupModalMode("create");
@@ -533,7 +545,7 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-left">
             <span className="topbar-title">
-              {tab === "chat" && `${status?.app_name ?? "多智能体自主协作开发平台"} · V${status?.app_version ?? "1.0.0"}`}
+              {tab === "chat" && `${status?.app_name ?? "多智能体自主协作开发平台"} · V${status?.app_version ?? "1.1.0"}`}
               {tab === "contacts" && "Agent 通讯录"}
               {tab === "kanban" && "多智能体协作看板（Kanban）"}
               {tab === "memory" && "白盒三层记忆"}
@@ -590,6 +602,7 @@ export default function App() {
             onRenameConversation={handleRenameConversation}
             onUpdateMemberModels={handleUpdateMemberModels}
             onSend={handleSend}
+            onStop={handleStopSend}
             onDeleteMemory={async (id) => {
               await api.deleteMemory(id);
               await loadMemories();
@@ -625,6 +638,10 @@ export default function App() {
             onDelete={handleDeleteCustomAgent}
             onRefreshAgents={async () => {
               await Promise.all([loadAgents(), loadStatus()]);
+              void api
+                .getModelCatalog(true)
+                .then((res) => setModelCatalog(res.engines || {}))
+                .catch(() => undefined);
             }}
             onOpenApiFallback={(agent) => {
               setEditingAgent(null);
@@ -763,6 +780,7 @@ export default function App() {
         initialTitle={groupModalMode === "edit" && activeConversation ? activeConversation.title : "多智能体协作群"}
         initialMembers={groupModalMode === "edit" ? activeGroupMembers : draftMembers}
         agents={agents}
+        modelCatalog={modelCatalog}
         onClose={() => setGroupModalOpen(false)}
         onConfirm={handleGroupModalConfirm}
         onOpenAddAgent={() => {
