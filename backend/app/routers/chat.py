@@ -93,6 +93,8 @@ async def delete_conversation(conversation_id: str) -> dict[str, bool]:
 async def send_chat(req: ChatSendRequest) -> ChatSendResponse:
     try:
         return await chat_service.send_chat(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

@@ -33,7 +33,7 @@ interface Props {
   onSelectAgent: (agentId: string) => void;
   conversations: ConversationSummary[];
   activeConvId: string | null;
-  activeCollabCount: number;
+  attentionCount: number;
   pendingTaskCount: number;
   onSelectConversation: (convId: string) => void;
   onDeleteConversation: (convId: string) => Promise<void>;
@@ -62,7 +62,7 @@ export function WeChatSidebar({
   onSelectAgent,
   conversations,
   activeConvId,
-  activeCollabCount,
+  attentionCount,
   pendingTaskCount,
   onSelectConversation,
   onDeleteConversation,
@@ -136,7 +136,7 @@ export function WeChatSidebar({
         <button
           type="button"
           className="wx-rail-brand"
-          title="多智能体自主协作开发平台 V1.1"
+          title="多智能体自主协作开发平台"
           onClick={() => onTabChange("chat")}
         >
           <BrandMark size={19} />
@@ -163,11 +163,11 @@ export function WeChatSidebar({
           <button
             type="button"
             className={`wx-rail-btn ${tab === "kanban" ? "active" : ""}`}
-            title="协作看板（Worktrees）"
+            title={`协作看板 · ${attentionCount} 项待处理`}
             onClick={() => onTabChange("kanban")}
           >
             <Kanban size={18} strokeWidth={1.85} />
-            {activeCollabCount > 0 && <span className="wx-rail-badge">{activeCollabCount}</span>}
+            {attentionCount > 0 && <span className="wx-rail-badge">{attentionCount}</span>}
           </button>
           <button
             type="button"

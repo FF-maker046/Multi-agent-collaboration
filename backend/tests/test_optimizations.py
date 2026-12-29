@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
 
-from app.engines import agy_engine, claude_engine, codex_engine, custom_cli_engine
+from app.config import APP_VERSION
+from app.engines import agy_engine, base, claude_engine, codex_engine, custom_cli_engine
 from app.main import create_app
 from app.services import agent_service
 
@@ -23,7 +27,18 @@ async def test_health_endpoint_contains_app_identifier():
         data = resp.json()
         assert data["status"] == "ok"
         assert data["app"] == "multi-agent-collab"
-        assert data["version"] == "1.1.0"
+        assert data["version"] == APP_VERSION
+
+
+def test_desktop_and_web_versions_match_backend():
+    root = Path(__file__).resolve().parents[2]
+    web = root / "web"
+    manifest = json.loads((web / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((web / "package-lock.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == lock["version"] == lock["packages"][""]["version"] == APP_VERSION
+    assert manifest["name"] == lock["name"] == lock["packages"][""]["name"]
+    assert f" V{APP_VERSION}</title>" in (web / "index.html").read_text(encoding="utf-8")
+    assert f'#define AppVersion "{APP_VERSION}"' in (root / "desktop/installer.iss").read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -108,3 +123,44 @@ async def test_cli_brain_engine_terminates_process_tree_on_cancel(
         await task
 
     killed.assert_awaited_once_with(fake_proc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taskkill_result", [1, FileNotFoundError("taskkill")])
+async def test_windows_cancel_falls_back_to_owned_process_handle(monkeypatch, taskkill_result):
+    proc = Mock(pid=42, returncode=None)
+    killer = SimpleNamespace(wait=AsyncMock(return_value=taskkill_result))
+    spawn = AsyncMock(return_value=killer)
+    if isinstance(taskkill_result, Exception):
+        spawn.side_effect = taskkill_result
+    monkeypatch.setattr(base, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    await base.terminate_process_tree(proc)
+    proc.kill.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_during_spawn", [False, True])
+async def test_cli_runner_cannot_start_late_after_cancel(tmp_path, monkeypatch, cancel_during_spawn):
+    runner = codex_engine.CodexAgentRunner()
+    proc = Mock(returncode=None)
+    killed = AsyncMock()
+
+    async def spawn(*args, **kwargs):
+        await runner.cancel()
+        return proc
+
+    create = AsyncMock(side_effect=spawn)
+    monkeypatch.setattr(codex_engine, "_require_codex", lambda: "fake")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    monkeypatch.setattr(base, "terminate_process_tree", killed)
+    events = runner.run(prompt="test", workdir=str(tmp_path))
+    assert (await anext(events)).event_type == "status"
+    if not cancel_during_spawn:
+        await runner.cancel()
+    assert [event async for event in events] == []
+    if cancel_during_spawn:
+        killed.assert_awaited_with(proc)
+        proc.stdin.write.assert_not_called()
+    else:
+        create.assert_not_awaited()

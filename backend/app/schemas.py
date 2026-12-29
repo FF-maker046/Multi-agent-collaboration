@@ -553,8 +553,24 @@ class WorkflowTemplateUpdateRequest(BaseModel):
     steps: list[WorkflowStepSpec] | None = None
 
 
+class WorkflowAssignment(BaseModel):
+    engine: TaskEngineName
+    model: str
+    source: str
+    issue: str = ""
+
+
+class WorkflowPreview(BaseModel):
+    steps: list[WorkflowStepSpec]
+    assignments: list[WorkflowAssignment]
+    verify_command: str
+    default_verify_command: str
+
+
 class WorkflowRunRequest(BaseModel):
     goal: str = Field(min_length=1)
+    use_members: bool = True
+    expected_preview: WorkflowPreview | None = None
     conversation_id: str | None = None
     repo_dir: str | None = None
     mode: CollabMode | None = None

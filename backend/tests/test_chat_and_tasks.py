@@ -3,6 +3,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from app.config import APP_VERSION
 from app.main import create_app
 from app.services import task_service
 
@@ -22,7 +23,7 @@ async def test_api_end_to_end_chat_memory_and_tasks(tmp_path):
         assert status_resp.status_code == 200
         status_data = status_resp.json()
         assert status_data["app_name"] == "多智能体自主协作开发平台"
-        assert status_data["app_version"] == "1.1.0"
+        assert status_data["app_version"] == APP_VERSION
         assert status_data["settings"]["default_collab_mode"] == "auto"
 
         # 2. Switch brain engine to mock and protect API key masking

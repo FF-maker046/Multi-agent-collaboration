@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from app.config import REPO_ROOT
-from app.engines.base import AgentRunner, BrainEngine, BrainResult, RunnerEvent, terminate_process_tree
+from app.engines.base import BrainEngine, BrainResult, CliAgentRunner, RunnerEvent, terminate_process_tree
 
 
 def resolve_cli_executable(command: str) -> str | None:
@@ -86,15 +86,14 @@ class CustomCliBrainEngine(BrainEngine):
         return BrainResult(text=reply, engine=self.name, model=self.command)
 
 
-class CustomCliAgentRunner(AgentRunner):
+class CustomCliAgentRunner(CliAgentRunner):
     name = "custom"
 
     def __init__(self, command: str, args_template: str = "{prompt}", label: str = "custom") -> None:
+        super().__init__()
         self.command = command.strip()
         self.args_template = args_template
         self.label = label
-        self._proc: asyncio.subprocess.Process | None = None
-        self._cancelled = False
 
     async def run(
         self,
@@ -110,13 +109,9 @@ class CustomCliAgentRunner(AgentRunner):
         cmd, use_stdin = _build_cli_args(exe, self.args_template, prompt)
         yield RunnerEvent(event_type="status", content=f"正在启动自定义 Agent `{self.label}` ({self.command})")
 
-        self._proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE if use_stdin else None,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(target_dir),
-        )
+        if not await self._start_process(cmd, str(target_dir), pipe_input=use_stdin):
+            return
+        assert self._proc is not None
         if use_stdin and self._proc.stdin is not None:
             self._proc.stdin.write(prompt.encode("utf-8"))
             await self._proc.stdin.drain()
@@ -139,7 +134,3 @@ class CustomCliAgentRunner(AgentRunner):
             return
         if rc != 0:
             raise RuntimeError(stderr_data or f"自定义 CLI 退出码非零 ({rc})")
-
-    async def cancel(self) -> None:
-        self._cancelled = True
-        await terminate_process_tree(self._proc)

@@ -31,15 +31,16 @@ async def list_collab_roles() -> list[AgentRoleSpec]:
 @router.get("/api/collab/runs", response_model=list[CollabRunItem])
 async def list_collab_runs(
     conversation_id: str | None = Query(default=None),
+    include_open: bool = False,
 ) -> list[CollabRunItem]:
-    return collab_service.list_runs(conversation_id=conversation_id)
+    return collab_service.list_runs(conversation_id=conversation_id, include_open=include_open)
 
 
 @router.post("/api/collab/runs", response_model=CollabRunDetail)
 async def create_collab_run(req: CollabRunCreateRequest) -> CollabRunDetail:
     try:
         return await collab_service.create_collab_run(req)
-    except WorktreeError as exc:
+    except (WorktreeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

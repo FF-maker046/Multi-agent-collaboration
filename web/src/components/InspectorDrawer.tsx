@@ -16,7 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { mergeBlockReason } from "../mergeReview";
+import { mergeBlockReason, verificationState } from "../mergeReview";
 import { api } from "../api";
 import type {
   CollabDiffResponse,
@@ -144,6 +144,7 @@ export function InspectorDrawer({
   const [sendBackFeedback, setSendBackFeedback] = useState("");
 
   const run = activeDetail?.run ?? null;
+  const verification = run ? verificationState(run, diffData) : "pending";
 
   useEffect(() => {
     setSelectedFile(null);
@@ -370,18 +371,18 @@ export function InspectorDrawer({
                   {run.verify_command && (
                     <details
                       className={`verify-gate-bar ${
-                        run.verify_exit_code === 0
+                        verification === "verified"
                           ? "ok"
-                          : run.verify_exit_code !== null && run.verify_exit_code !== undefined
+                          : verification !== "pending"
                             ? "err"
                             : ""
                       }`}
                     >
                       <summary>
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                          {run.verify_exit_code === 0 ? (
+                          {verification === "verified" ? (
                             <CheckCircle2 size={13} />
-                          ) : run.verify_exit_code !== null && run.verify_exit_code !== undefined ? (
+                          ) : verification !== "pending" ? (
                             <XCircle size={13} />
                           ) : (
                             <Activity size={13} />
@@ -389,11 +390,12 @@ export function InspectorDrawer({
                           <code className="verify-cmd-inline">{run.verify_command}</code>
                         </span>
                         <span className="modal-mono-muted" style={{ flexShrink: 0 }}>
-                          {run.verify_exit_code === null || run.verify_exit_code === undefined
-                            ? "待验收"
+                          {verification === "pending" ? "待验收"
+                            : verification === "stale" ? "需重新验收"
                             : `exit ${run.verify_exit_code} · ${((run.verify_duration_ms || 0) / 1000).toFixed(1)}s`}
                         </span>
                       </summary>
+                      {run.verify_commit_sha && <div>验收提交　<code>{run.verify_commit_sha.slice(0, 12)}</code></div>}
                       {run.verify_output && (
                         <pre className="verify-output-pre">{run.verify_output}</pre>
                       )}

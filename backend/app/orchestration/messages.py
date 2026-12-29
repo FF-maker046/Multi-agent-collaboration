@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.orchestration.roles import get_role_profile
+from app.orchestration.team import MAX_PLAN_STEPS, validate_plan
 from app.schemas import SandboxMode, TaskEngineName
 
 _VALID_ENGINES = {"codex", "agy", "claude", "deepseek", "openai", "custom", "mock"}
@@ -69,7 +70,7 @@ def parse_collaboration_plan(
 ) -> CollabPlanSpec | None:
     """清洗并校验主大脑输出的 `collaboration_plan` 字典。
 
-    若缺少核心目标或有效子步骤，则返回 None，避免触发不完整协作。
+    缺少核心目标时返回 None。已提供的步骤不能因格式或依赖问题被静默跳过。
     """
     if not isinstance(raw_plan, dict):
         return None
@@ -87,14 +88,18 @@ def parse_collaboration_plan(
         return None
 
     parsed_steps: list[CollabStepSpec] = []
+    if raw_steps is not None and not isinstance(raw_steps, list):
+        raise ValueError("协作步骤必须是列表。")
     if isinstance(raw_steps, list):
-        for idx, item in enumerate(raw_steps[:12], start=1):
+        if len(raw_steps) > MAX_PLAN_STEPS:
+            raise ValueError(f"每次协作最多支持 {MAX_PLAN_STEPS} 个步骤。")
+        for idx, item in enumerate(raw_steps, start=1):
             if not isinstance(item, dict):
-                continue
+                raise ValueError(f"步骤 #{idx} 格式不正确。")
             step_prompt = str(item.get("prompt") or "").strip()
             step_title = str(item.get("title") or "").strip()[:200]
             if not step_prompt:
-                continue
+                raise ValueError(f"步骤 #{idx} 缺少提示词。")
 
             role = str(item.get("role") or "coder").strip().lower() or "coder"
             profile = get_role_profile(role)
@@ -119,14 +124,14 @@ def parse_collaboration_plan(
 
             depends_on: list[int] = []
             raw_deps = item.get("depends_on")
-            if isinstance(raw_deps, list):
-                for dep in raw_deps:
-                    try:
-                        dep_int = int(dep)
-                    except (TypeError, ValueError):
-                        continue
-                    if 1 <= dep_int < idx and dep_int not in depends_on:
-                        depends_on.append(dep_int)
+            if raw_deps is not None and not isinstance(raw_deps, list):
+                raise ValueError(f"步骤 #{idx} 的 depends_on 必须是列表。")
+            for dep in raw_deps or []:
+                if not str(dep).strip().isdecimal():
+                    raise ValueError(f"步骤 #{idx} 的依赖序号无效。")
+                dep_int = int(dep)
+                if dep_int not in depends_on:
+                    depends_on.append(dep_int)
 
             parsed_steps.append(
                 CollabStepSpec(
@@ -179,6 +184,7 @@ def parse_collaboration_plan(
             ),
         ]
 
+    validate_plan({step.step_order: step.depends_on for step in parsed_steps})
     return CollabPlanSpec(
         title=title,
         goal=goal,

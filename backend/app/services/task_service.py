@@ -11,7 +11,7 @@ from fastapi import WebSocket
 from app.config import load_settings
 from app.db import db_session
 from app.engines.base import AgentRunner
-from app.engines.registry import create_agent_runner
+from app.engines.registry import create_agent_runner, require_task_engine
 from app.schemas import TaskCreateRequest, TaskEventItem, TaskItem
 
 _active_runners: dict[str, AgentRunner] = {}
@@ -90,9 +90,15 @@ def _append_event(task_id: str, event_type: str, content: str, raw_json: str = "
     return _row_to_event(row)
 
 
-def list_tasks(limit: int = 50) -> list[TaskItem]:
+def list_tasks(limit: int = 50, *, include_open: bool = False) -> list[TaskItem]:
     with db_session() as conn:
-        rows = conn.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        rows = conn.execute(
+            """SELECT * FROM tasks
+               WHERE (? AND status IN ('pending_approval', 'running'))
+                  OR id IN (SELECT id FROM tasks ORDER BY created_at DESC, rowid DESC LIMIT ?)
+               ORDER BY created_at DESC, rowid DESC""",
+            (include_open, limit),
+        ).fetchall()
     return [_row_to_task(r) for r in rows]
 
 
@@ -111,9 +117,10 @@ def get_task_events(task_id: str) -> list[TaskEventItem]:
     return [_row_to_event(r) for r in rows]
 
 
-def create_task(req: TaskCreateRequest) -> TaskItem:
+async def create_task(req: TaskCreateRequest) -> TaskItem:
     settings = load_settings()
     engine = req.engine or settings.default_task_engine
+    require_task_engine(engine)
     workdir = (req.workdir or settings.default_workdir).strip()
     task_id = f"task_{uuid.uuid4().hex[:10]}"
     now = _now_iso()
@@ -141,19 +148,22 @@ def create_task(req: TaskCreateRequest) -> TaskItem:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     _append_event(task_id, "status", f"任务已创建，等待人工批准 ({engine} @ {workdir})")
     assert row is not None
-    return _row_to_task(row)
+    task = _row_to_task(row)
+    await _broadcast(task.id, {"kind": "status", "task_id": task.id, "task": task.model_dump()})
+    return task
 
 
 async def _execute_task(task_id: str) -> None:
     task = get_task(task_id)
-    if not task:
+    if not task or task.status != "running":
+        _background_tasks.pop(task_id, None)
         return
 
-    runner = create_agent_runner(task.engine)
-    _active_runners[task_id] = runner
     outputs: list[str] = []
 
     try:
+        runner = create_agent_runner(task.engine)
+        _active_runners[task_id] = runner
         async for ev in runner.run(
             prompt=task.prompt,
             workdir=task.workdir,
@@ -224,6 +234,7 @@ async def approve_task(task_id: str) -> TaskItem:
         raise KeyError("任务不存在")
     if task.status != "pending_approval":
         raise ValueError(f"当前状态 ({task.status}) 不允许批准执行")
+    require_task_engine(task.engine)
 
     started_at = _now_iso()
     with db_session() as conn:

@@ -16,7 +16,7 @@ from app.config import (
     save_settings,
 )
 from app.engines.agy_engine import list_agy_models
-from app.engines.registry import detect_all_binaries, detect_binaries
+from app.engines.registry import detect_all_binaries, detect_binaries, require_task_engine
 from app.schemas import (
     AgentCatalogItem,
     AgentInstallResponse,
@@ -139,6 +139,11 @@ async def get_settings() -> SettingsPublic:
 
 @router.put("/settings", response_model=SettingsPublic)
 async def update_settings(req: SettingsUpdateRequest) -> SettingsPublic:
+    if req.default_task_engine is not None:
+        try:
+            require_task_engine(req.default_task_engine)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     current = load_settings()
     data = asdict(current)
 

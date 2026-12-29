@@ -40,6 +40,8 @@ export function TaskConsole({
   const [detailTask, setDetailTask] = useState<TaskItem | null>(null);
   const [events, setEvents] = useState<TaskEventItem[]>([]);
   const [busy, setBusy] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     setEngine(defaultEngine);
@@ -47,42 +49,40 @@ export function TaskConsole({
   }, [defaultEngine, defaultWorkdir]);
 
   useEffect(() => {
-    if (!selectedTaskId) {
-      setDetailTask(null);
-      setEvents([]);
-      return;
-    }
-
-    let active = true;
-    void api.getTaskDetail(selectedTaskId).then((res) => {
-      if (!active) return;
-      setDetailTask(res.task);
-      setEvents(res.events);
-    });
+    setDetailTask(null);
+    setEvents([]);
+    setError("");
+    setOffline(false);
+    if (!selectedTaskId) return;
 
     const ws = createTaskSocket(selectedTaskId, (payload) => {
-      if (!active) return;
       if (payload.kind === "event" && payload.event) {
         const ev = payload.event;
         setEvents((prev) => (prev.some((x) => x.id === ev.id) ? prev : [...prev, ev]));
       }
       if (payload.kind === "status" && payload.task) {
         setDetailTask(payload.task);
-        void onTasksChange();
       }
+    }, {
+      refresh: async (signal) => {
+        const res = await api.getTaskDetail(selectedTaskId, signal);
+        if (signal.aborted) return;
+        setDetailTask(res.task);
+        setEvents(res.events);
+      },
+      onOffline: setOffline,
     });
 
-    return () => {
-      active = false;
-      ws.close();
-    };
-  }, [selectedTaskId, onTasksChange]);
+    return () => ws.close();
+  }, [selectedTaskId]);
 
-  const activeTask = detailTask ?? tasks.find((t) => t.id === selectedTaskId) ?? null;
+  const activeTask = detailTask && detailTask.id === selectedTaskId
+    ? detailTask : tasks.find((t) => t.id === selectedTaskId) ?? null;
 
   const handleCreate = async () => {
     if (!title.trim() || !prompt.trim()) return;
     setBusy(true);
+    setError("");
     try {
       const created = await api.createTask({
         title: title.trim(),
@@ -95,8 +95,10 @@ export function TaskConsole({
       setTitle("");
       setPrompt("");
       setShowCreate(false);
-      await onTasksChange();
       onSelectTask(created.id);
+      await onTasksChange();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "无法创建任务或刷新任务列表");
     } finally {
       setBusy(false);
     }
@@ -104,10 +106,13 @@ export function TaskConsole({
 
   const runAction = async (fn: () => Promise<TaskItem>) => {
     setBusy(true);
+    setError("");
     try {
       const updated = await fn();
       setDetailTask(updated);
       await onTasksChange();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "任务操作失败");
     } finally {
       setBusy(false);
     }
@@ -117,7 +122,7 @@ export function TaskConsole({
     <div className="panel-scroll">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
         <div>
-          <strong style={{ fontSize: 15 }}>AI 编程总控台（Codex / Antigravity）</strong>
+          <strong style={{ fontSize: 15 }}>单任务审批与执行</strong>
           <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
             所有任务默认先创建为“待批准”，由你确认后才在本地代码目录启动执行。
           </div>
@@ -131,6 +136,8 @@ export function TaskConsole({
         </button>
       </div>
 
+      {offline && <div role="status" className="pill warn">日志连接中断，正在重新同步…</div>}
+      {error && <div role="alert" className="action-error">{error}</div>}
       {showCreate && (
         <div className="card">
           <div className="card-title">创建编程执行任务单</div>
@@ -153,6 +160,8 @@ export function TaskConsole({
               >
                 <option value="codex">Codex CLI (codex)</option>
                 <option value="agy">Antigravity CLI (agy)</option>
+                <option value="claude">Claude Code CLI (claude)</option>
+                <option value="deepseek">DeepSeek（仅文本分析）</option>
                 <option value="mock">模拟执行器 (mock 演练)</option>
               </select>
             </div>
@@ -190,7 +199,7 @@ export function TaskConsole({
             <textarea
               className="textarea"
               rows={3}
-              placeholder="告诉 Codex 或 Antigravity 要检查或修改什么..."
+              placeholder="说明要检查的内容或要完成的修改…"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
             />

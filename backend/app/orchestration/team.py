@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from graphlib import CycleError, TopologicalSorter
 from typing import Protocol, TypeVar
 
 from app.orchestration.termination import (
@@ -32,12 +33,28 @@ class SchedulableStep(Protocol):
 
 
 T = TypeVar("T", bound=SchedulableStep)
+MAX_PLAN_STEPS = 24
+
+
+def validate_plan(dependencies: dict[int, list[int]]) -> None:
+    """Validate the full plan, not a partial retry whose predecessors may already be done."""
+    if not 1 <= len(dependencies) <= MAX_PLAN_STEPS:
+        raise ValueError(f"每次协作需要 1 至 {MAX_PLAN_STEPS} 个步骤。")
+    for order, deps in dependencies.items():
+        for dep in deps:
+            if dep not in dependencies:
+                raise ValueError(f"步骤 #{order} 引用了不存在的步骤 #{dep}。")
+    try:
+        TopologicalSorter(dependencies).prepare()
+    except CycleError as exc:
+        path = " → ".join(f"#{n}" for n in exc.args[1])
+        raise ValueError(f"步骤存在循环依赖：{path}，请调整后再运行。") from exc
 
 
 def compute_execution_waves(steps: Sequence[T]) -> list[list[T]]:
     """根据步骤依赖与显式波次将任务划分为有序执行波次。
 
-    保证无依赖环死锁：若存在异常依赖或缺失引用，按 step_order 顺次兜底。
+    全量计划已在创建时校验。返工时只调度本轮步骤，外部依赖属于先前轮次。
     """
     if not steps:
         return []
@@ -63,8 +80,7 @@ def compute_execution_waves(steps: Sequence[T]) -> list[list[T]]:
             if all(dep not in by_order or dep in done for dep in by_order[order].depends_on)
         ]
         if not ready_orders:
-            # 遇到异常环依赖时，按最小 step_order 强行打破等待
-            ready_orders = [min(remaining)]
+            raise ValueError("协作步骤存在循环依赖，已停止调度。")
 
         wave_items = [by_order[o] for o in ready_orders]
         waves.append(wave_items)
@@ -88,7 +104,7 @@ class CollabTeamOrchestrator:
     def __init__(
         self,
         termination: TerminationCondition | None = None,
-        max_steps: int = 24,
+        max_steps: int = MAX_PLAN_STEPS,
     ) -> None:
         self.termination: TerminationCondition = termination or (
             ExternalCancelTermination()

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import sqlite3
 import time
 import uuid
@@ -25,11 +26,11 @@ from fastapi import WebSocket
 
 from app.config import get_lan_ips, load_settings
 from app.db import db_session
-from app.engines.base import AgentRunner
-from app.engines.registry import create_agent_runner
+from app.engines.base import AgentRunner, terminate_process_tree
+from app.engines.registry import create_agent_runner, require_task_engine
 from app.orchestration.messages import CollabPlanSpec
 from app.orchestration.roles import build_step_prompt, get_role_profile
-from app.orchestration.team import CollabTeamOrchestrator
+from app.orchestration.team import CollabTeamOrchestrator, validate_plan
 from app.schemas import (
     CollabChangedFile,
     CollabCommitItem,
@@ -51,6 +52,7 @@ from app.services import notify_service, worktree_service
 
 _active_run_tasks: dict[str, asyncio.Task[None]] = {}
 _active_run_runners: dict[str, dict[str, AgentRunner]] = {}
+_active_verifications: dict[str, asyncio.subprocess.Process] = {}
 _cancelled_runs: set[str] = set()
 _collab_subscribers: dict[str, set[WebSocket]] = {}
 
@@ -66,26 +68,42 @@ def _get_slot_condition() -> asyncio.Condition:
 
 
 @asynccontextmanager
-async def _acquire_agent_slot() -> AsyncIterator[None]:
+async def _acquire_agent_slot(run_id: str) -> AsyncIterator[bool]:
     """动态并发护栏：按设置中的 max_concurrent_agents 限制同时执行的 CLI 子进程数。"""
     global _running_slots
     cond = _get_slot_condition()
     async with cond:
-        while _running_slots >= max(1, int(load_settings().max_concurrent_agents or 3)):
+        while run_id not in _cancelled_runs and _running_slots >= max(1, int(load_settings().max_concurrent_agents or 3)):
             await cond.wait()
-        _running_slots += 1
+        acquired = run_id not in _cancelled_runs
+        if acquired:
+            _running_slots += 1
     try:
-        yield
+        yield acquired
     finally:
-        async with cond:
-            _running_slots = max(0, _running_slots - 1)
-            cond.notify_all()
+        if acquired:
+            async with cond:
+                _running_slots -= 1
+                cond.notify_all()
+
+
+async def _stop_verification(proc: asyncio.subprocess.Process) -> None:
+    # Only POSIX verification commands are started in a dedicated process group.
+    try:
+        if os.name == "nt":
+            await terminate_process_tree(proc)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 async def _run_verify_command(
     workdir: str,
     command: str,
     timeout_sec: int = 180,
+    *,
+    run_id: str,
 ) -> tuple[int, int, str]:
     """在隔离 Worktree 内真实执行硬性脚本验收命令，返回 (exit_code, duration_ms, output)。"""
     cmd_str = (command or "").strip()
@@ -104,18 +122,28 @@ async def _run_verify_command(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             cwd=workdir,
+            start_new_session=os.name != "nt",
         )
+        _active_verifications[run_id] = proc
         try:
+            if run_id in _cancelled_runs:
+                await _stop_verification(proc)
             stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
             exit_code = proc.returncode if proc.returncode is not None else -1
             output = stdout_b.decode("utf-8", errors="replace").strip()
         except asyncio.TimeoutError:
+            await _stop_verification(proc)
             try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
+                await asyncio.wait_for(proc.communicate(), timeout=3)
+            except asyncio.TimeoutError:
+                return -1, int((time.perf_counter() - t0) * 1000), "验收超时，未能确认进程已退出。"
             exit_code = -1
             output = f"验收命令超时（>{timeout_sec}s）"
+        except asyncio.CancelledError:
+            await _stop_verification(proc)
+            raise
+        finally:
+            _active_verifications.pop(run_id, None)
     except Exception as exc:
         exit_code = -1
         output = f"验收命令启动失败：{exc}"
@@ -272,18 +300,20 @@ def _append_message(
     return _row_to_message(row)
 
 
-def list_runs(conversation_id: str | None = None, limit: int = 50) -> list[CollabRunItem]:
+def list_runs(
+    conversation_id: str | None = None, limit: int = 50, *, include_open: bool = False
+) -> list[CollabRunItem]:
+    """Optionally retain unresolved runs older than the board's recent history."""
     with db_session() as conn:
-        if conversation_id:
-            rows = conn.execute(
-                "SELECT * FROM collab_runs WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?",
-                (conversation_id, limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM collab_runs ORDER BY created_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
+        rows = conn.execute(
+            """SELECT * FROM collab_runs
+               WHERE (? IS NULL OR conversation_id = ?)
+                 AND ((? AND status IN ('planned', 'running', 'failed', 'awaiting_merge'))
+                      OR id IN (SELECT id FROM collab_runs WHERE ? IS NULL OR conversation_id = ?
+                                ORDER BY created_at DESC, rowid DESC LIMIT ?))
+               ORDER BY created_at DESC, rowid DESC""",
+            (conversation_id, conversation_id, include_open, conversation_id, conversation_id, limit),
+        ).fetchall()
     return [_row_to_run(r) for r in rows]
 
 
@@ -332,6 +362,9 @@ def _insert_run_and_steps(
     steps_data: list[dict[str, Any]],
     verify_command: str = "",
 ) -> CollabRunDetail:
+    validate_plan({s["step_order"]: s["depends_on"] for s in steps_data})
+    for step in steps_data:
+        require_task_engine(step["engine"], f"步骤 #{step['step_order']}「{step['title']}」")
     run_id = f"run_{uuid.uuid4().hex[:10]}"
     now = _now_iso()
     with db_session() as conn:
@@ -390,6 +423,14 @@ def _insert_run_and_steps(
     return detail
 
 
+async def _publish_plan(detail: CollabRunDetail) -> CollabRunDetail:
+    run_id = detail.run.id
+    if detail.run.mode == "auto":
+        return await start_collab_run(run_id)
+    await _broadcast(run_id, {"kind": "update", "run_id": run_id, "detail": detail.model_dump()})
+    return detail
+
+
 async def create_collab_run(req: CollabRunCreateRequest) -> CollabRunDetail:
     settings = load_settings()
     mode: CollabMode = req.mode or settings.default_collab_mode
@@ -422,9 +463,7 @@ async def create_collab_run(req: CollabRunCreateRequest) -> CollabRunDetail:
         steps_data=steps_data,
         verify_command=verify_cmd,
     )
-    if mode == "auto":
-        return await start_collab_run(detail.run.id)
-    return detail
+    return await _publish_plan(detail)
 
 
 async def create_collab_run_from_plan(
@@ -458,9 +497,7 @@ async def create_collab_run_from_plan(
         steps_data=steps_data,
         verify_command=(verify_command or settings.default_verify_command or "").strip(),
     )
-    if mode == "auto":
-        return await start_collab_run(detail.run.id)
-    return detail
+    return await _publish_plan(detail)
 
 
 async def _refresh_run_diff_snapshot(run_id: str) -> tuple[str, list[str]]:
@@ -494,6 +531,8 @@ async def _execute_collab_run(
         return
 
     try:
+        if run_id in _cancelled_runs or run.status != "running":
+            return
         # 1) 确保已创建 Git Worktree 隔离分支
         if not run.worktree_branch or not run.worktree_path or not Path(run.worktree_path).exists():
             wt = await worktree_service.create_isolated_worktree(
@@ -568,13 +607,16 @@ async def _execute_collab_run(
                 user_feedback=user_feedback,
             )
 
-            runner = create_agent_runner(step.engine)
-            _active_run_runners.setdefault(run_id, {})[step.id] = runner
             outputs: list[str] = []
             step_t0 = time.perf_counter()
 
             try:
-                async with _acquire_agent_slot():
+                async with _acquire_agent_slot(run_id) as acquired:
+                    # The run may have been stopped while this step waited for a slot.
+                    if not acquired:
+                        return False
+                    runner = create_agent_runner(step.engine)
+                    _active_run_runners.setdefault(run_id, {})[step.id] = runner
                     async for ev in runner.run(
                         prompt=full_prompt,
                         workdir=run.worktree_path,
@@ -616,6 +658,8 @@ async def _execute_collab_run(
                     if sha:
                         commit_sha = sha
 
+                if run_id in _cancelled_runs:
+                    return False
                 finished_at = _now_iso()
                 with db_session() as conn:
                     conn.execute(
@@ -654,6 +698,8 @@ async def _execute_collab_run(
                     )
                 return True
             except Exception as exc:
+                if run_id in _cancelled_runs:
+                    return False
                 err_text = str(exc) or "子智能体执行异常"
                 with db_session() as conn:
                     conn.execute(
@@ -687,6 +733,8 @@ async def _execute_collab_run(
             is_cancelled=lambda: run_id in _cancelled_runs,
         )
 
+        if run_id in _cancelled_runs:
+            return
         # 刷新 diff 统计
         diff_stat, changed_files = await _refresh_run_diff_snapshot(run_id)
         verify_note = ""
@@ -704,7 +752,13 @@ async def _execute_collab_run(
             and Path(run_now.worktree_path).exists()
         ):
             verified_sha = await worktree_service.clean_head(run_now.worktree_path)
-            v_code, v_ms, v_out = await _run_verify_command(run_now.worktree_path, run_now.verify_command)
+            if run_id in _cancelled_runs:
+                return
+            v_code, v_ms, v_out = await _run_verify_command(
+                run_now.worktree_path, run_now.verify_command, run_id=run_id
+            )
+            if run_id in _cancelled_runs:
+                return
             if v_code != 0:
                 gate_error = f"验收失败（exit={v_code}），请查看日志并驳回返工。"
             else:
@@ -717,6 +771,8 @@ async def _execute_collab_run(
                     # 脚本成功但代码已变化，保留日志，不能将其视为当前版本的通过记录。
                     v_out = f"{v_out}\n[exit=0，验收已失效] {gate_error}"
                     verified_sha = ""
+            if run_id in _cancelled_runs:
+                return
             with db_session() as conn:
                 conn.execute(
                     """
@@ -744,7 +800,9 @@ async def _execute_collab_run(
         finished_at = _now_iso()
         notify_title = ""
         notify_body = ""
-        if decision.target == "cancelled" or run_id in _cancelled_runs:
+        if run_id in _cancelled_runs:
+            return
+        if decision.target == "cancelled":
             with db_session() as conn:
                 conn.execute(
                     "UPDATE collab_runs SET status = 'cancelled', summary = ?, finished_at = ? WHERE id = ?",
@@ -799,6 +857,8 @@ async def _execute_collab_run(
                     notify_service.send_webhook_notification(notify_title, notify_body + url_hint)
                 )
     except Exception as exc:
+        if run_id in _cancelled_runs:
+            return
         err_text = str(exc) or "协作编排发生未知异常"
         with db_session() as conn:
             conn.execute(
@@ -831,6 +891,10 @@ async def start_collab_run(run_id: str) -> CollabRunDetail:
         raise KeyError("协作运行不存在")
     if run.status not in ("planned",):
         raise ValueError(f"当前状态 ({run.status}) 不允许启动执行")
+    steps = get_run_steps(run_id)
+    validate_plan({step.step_order: step.depends_on for step in steps})
+    for step in steps:
+        require_task_engine(step.engine, f"步骤 #{step.step_order}「{step.title}」")
 
     started_at = _now_iso()
     with db_session() as conn:
@@ -857,6 +921,7 @@ async def followup_collab_run(run_id: str, req: CollabFollowUpRequest) -> Collab
 
     settings = load_settings()
     engine: TaskEngineName = req.engine or settings.default_task_engine
+    require_task_engine(engine, "追改任务")
     existing_steps = get_run_steps(run_id)
     next_order = (max((s.step_order for s in existing_steps), default=0)) + 1
     next_wave = (max((s.wave for s in existing_steps), default=0)) + 1
@@ -941,12 +1006,24 @@ async def cancel_collab_run(run_id: str) -> CollabRunDetail:
     if run.status not in ("running", "planned"):
         raise ValueError(f"当前状态 ({run.status}) 无法中止")
 
-    _cancelled_runs.add(run_id)
+    if run.status == "running":
+        _cancelled_runs.add(run_id)
+        cond = _get_slot_condition()
+        async with cond:
+            cond.notify_all()
+    verification = _active_verifications.get(run_id)
+    if verification is not None:
+        await _stop_verification(verification)
     runners = list(_active_run_runners.get(run_id, {}).values())
     for runner in runners:
         await runner.cancel()
 
     with db_session() as conn:
+        conn.execute(
+            "UPDATE collab_steps SET status = 'cancelled', finished_at = ? "
+            "WHERE run_id = ? AND status IN ('running', 'pending')",
+            (_now_iso(), run_id),
+        )
         conn.execute(
             "UPDATE collab_runs SET status = 'cancelled', summary = '用户已手动中止', finished_at = ? WHERE id = ?",
             (_now_iso(), run_id),
@@ -1101,6 +1178,9 @@ async def send_back_collab_run(run_id: str, req: CollabSendBackRequest) -> Colla
         raise ValueError(f"未找到序号为 #{req.target_step_order} 的步骤")
 
     reset_ids = [s.id for s in all_steps if s.step_order >= req.target_step_order]
+    for step in all_steps:
+        if step.step_order >= req.target_step_order:
+            require_task_engine(step.engine, f"步骤 #{step.step_order}「{step.title}」")
     with db_session() as conn:
         for sid in reset_ids:
             conn.execute(

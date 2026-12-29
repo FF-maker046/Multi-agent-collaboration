@@ -1,10 +1,11 @@
 {
   "name": "multi-agent-collab-web",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "test": "node --experimental-strip-types --test tests/collaboration.test.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },

@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from app.config import REPO_ROOT, find_claude_binary
-from app.engines.base import AgentRunner, BrainEngine, BrainResult, RunnerEvent, terminate_process_tree
+from app.engines.base import BrainEngine, BrainResult, CliAgentRunner, RunnerEvent, terminate_process_tree
 
 
 def _require_claude() -> str:
@@ -110,12 +110,8 @@ class ClaudeBrainEngine(BrainEngine):
         return BrainResult(text=reply, engine=self.name, model=model.strip())
 
 
-class ClaudeAgentRunner(AgentRunner):
+class ClaudeAgentRunner(CliAgentRunner):
     name = "claude"
-
-    def __init__(self) -> None:
-        self._proc: asyncio.subprocess.Process | None = None
-        self._cancelled = False
 
     async def run(
         self,
@@ -140,12 +136,9 @@ class ClaudeAgentRunner(AgentRunner):
             content=f"正在启动 Claude Code (目录: {target_dir}, 沙箱: {sandbox})",
         )
 
-        self._proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(target_dir),
-        )
+        if not await self._start_process(cmd, str(target_dir)):
+            return
+        assert self._proc is not None
         assert self._proc.stdout is not None
         assert self._proc.stderr is not None
 
@@ -165,7 +158,3 @@ class ClaudeAgentRunner(AgentRunner):
             return
         if returncode != 0:
             raise RuntimeError(stderr_data or f"Claude Code 退出码非零 ({returncode})")
-
-    async def cancel(self) -> None:
-        self._cancelled = True
-        await terminate_process_tree(self._proc)

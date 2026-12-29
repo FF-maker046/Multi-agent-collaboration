@@ -522,15 +522,12 @@ async def _process_ops(
             pool = list(mentioned_members) if mentioned_members else list(group_members)
             if pool:
                 for step in plan_spec.steps:
-                    matched_member = next(
-                        (
-                            m
-                            for m in pool
-                            if m.display_name == step.title or m.role == step.role
-                        ),
-                        None,
-                    )
+                    matched_member = next((m for m in pool if m.display_name == step.title), None)
+                    if matched_member is None:
+                        matched_member = next((m for m in pool if m.role == step.role), None)
                     if matched_member is not None:
+                        if matched_member.sandbox == "read-only" and step.sandbox == "workspace-write":
+                            raise ValueError(f"「{matched_member.display_name}」是只读成员，无法执行可写步骤「{step.title}」。")
                         if matched_member.engine != "default":
                             step.engine = matched_member.engine  # type: ignore[assignment]
                         if matched_member.model:
@@ -555,7 +552,7 @@ async def _process_ops(
             if t_sandbox not in ("read-only", "workspace-write"):
                 t_sandbox = "workspace-write"
             t_workdir = str(req.workdir or raw_task.get("workdir") or settings.default_workdir).strip()
-            suggested_task = task_service.create_task(
+            suggested_task = await task_service.create_task(
                 TaskCreateRequest(
                     title=t_title[:200],
                     engine=t_engine,  # type: ignore[arg-type]

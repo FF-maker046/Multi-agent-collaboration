@@ -153,7 +153,13 @@ def _open_ui_window(app_url: str, title: str, server_thread: threading.Thread | 
 
 
 def _run_smoke_test(port: int) -> int:
-    checks = ["/api/health", "/", "/api/system/status", "/api/workflows"]
+    from app.config import APP_VERSION
+
+    checks = [
+        "/api/health", "/", "/api/system/status", "/api/workflows",
+        "/api/workflows/wf_builtin_feature/preview?use_members=false",
+        "/api/collab/runs?include_open=true", "/api/tasks?include_open=true",
+    ]
     for route in checks:
         url = f"http://127.0.0.1:{port}{route}"
         with urllib.request.urlopen(url, timeout=5.0) as resp:
@@ -164,6 +170,17 @@ def _run_smoke_test(port: int) -> int:
             if not body:
                 logging.error("Smoke test failed for %s: empty body", route)
                 return 1
+            if route == "/" and f" V{APP_VERSION}</title>" not in body.decode("utf-8"):
+                logging.error("Packaged frontend does not match V%s", APP_VERSION)
+                return 1
+            if route == "/api/health" and json.loads(body).get("version") != APP_VERSION:
+                logging.error("Backend health check does not match V%s", APP_VERSION)
+                return 1
+            if "/preview?" in route:
+                preview = json.loads(body)
+                if not preview["steps"] or len(preview["assignments"]) != len(preview["steps"]):
+                    logging.error("Workflow preview has incomplete assignments")
+                    return 1
             logging.info("Smoke check OK: %s (%d bytes)", route, len(body))
     logging.info("SMOKE_TEST_OK")
     try:

@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import subprocess
 from pathlib import Path
 
@@ -30,6 +32,33 @@ def _init_temp_git_repo(tmp_path: Path) -> Path:
     subprocess.run(["git", "add", "."], cwd=repo_dir, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "init"], cwd=repo_dir, check=True, capture_output=True)
     return repo_dir
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_verification_cleans_up_process_and_preserves_status(tmp_path: Path):
+    repo = _init_temp_git_repo(tmp_path)
+    command = "Start-Sleep -Seconds 20" if os.name == "nt" else "sleep 20"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app()), base_url="http://testserver") as client:
+        created = await client.post("/api/collab/runs", json={
+            "title": "验收中中止", "goal": "中止", "mode": "auto", "repo_dir": str(repo),
+            "verify_command": command,
+            "steps": [{"title": "检查", "prompt": "检查", "engine": "mock", "sandbox": "read-only"}],
+        })
+        run_id = created.json()["run"]["id"]
+        async with asyncio.timeout(20):
+            while run_id not in collab_service._active_verifications:
+                assert collab_service.get_run(run_id).status == "running"
+                await asyncio.sleep(0.05)
+        proc = collab_service._active_verifications[run_id]
+        url = f"/api/collab/runs/{run_id}"
+        cancelled = await client.post(f"{url}/cancel")
+        assert cancelled.json()["run"]["status"] == "cancelled"
+        final = await collab_service.wait_for_run(run_id, timeout=8)
+        assert final.run.status == "cancelled"
+        assert final.run.verify_exit_code is None
+        assert proc.returncode is not None
+        assert run_id not in collab_service._active_verifications
+        assert (await client.post(f"{url}/discard")).status_code == 200
 
 
 @pytest.mark.asyncio

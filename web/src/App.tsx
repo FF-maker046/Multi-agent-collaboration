@@ -8,7 +8,8 @@ import {
   Settings,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, createCollabSocket, createTaskSocket } from "./api";
+import { api, ApiError, createCollabSocket, createTaskSocket } from "./api";
+import { needsAttention } from "./collabStatus";
 import { AddAgentModal } from "./components/AddAgentModal";
 import { AgentProfileView } from "./components/AgentProfileView";
 import { ChatView } from "./components/ChatView";
@@ -65,6 +66,9 @@ export default function App() {
   const [memLayer, setMemLayer] = useState<MemoryLayer | "all">("all");
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [tasksOffline, setTasksOffline] = useState(false);
+  const [collabOffline, setCollabOffline] = useState(false);
+  const visibleRunIds = useRef<string[]>([]);
 
   const [collabRuns, setCollabRuns] = useState<CollabRunItem[]>([]);
   const [collabDetails, setCollabDetails] = useState<Record<string, CollabRunDetail>>({});
@@ -129,15 +133,42 @@ export default function App() {
     setMemories(list);
   }, [memLayer, memQuery]);
 
-  const loadTasks = useCallback(async () => {
-    const list = await api.listTasks();
+  const loadTasks = useCallback(async (signal?: AbortSignal) => {
+    const list = await api.listTasks(signal);
+    if (signal?.aborted) return;
     setTasks(list);
     setSelectedTaskId((prev) => prev ?? (list[0]?.id ?? null));
   }, []);
 
-  const loadCollabRuns = useCallback(async () => {
-    const list = await api.listCollabRuns();
+  useEffect(() => {
+    const ids = new Set<string>();
+    if (activeRunId) ids.add(activeRunId);
+    for (const msg of messages) {
+      const id = msg.meta?.collab_run_id;
+      if (typeof id === "string" && id) ids.add(id);
+    }
+    visibleRunIds.current = [...ids];
+  }, [activeRunId, messages]);
+
+  const loadCollabRuns = useCallback(async (signal: AbortSignal) => {
+    const list = await api.listCollabRuns(undefined, signal);
+    if (signal.aborted) return;
+    const details = await Promise.all(visibleRunIds.current.map(async (id) => {
+      try {
+        return await api.getCollabRun(id, signal);
+      } catch (err) {
+        // An old chat card with a missing record must not block the live board.
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      }
+    }));
+    if (signal.aborted) return;
     setCollabRuns(list);
+    setCollabDetails((prev) => {
+      const next = { ...prev };
+      for (const detail of details) if (detail) next[detail.run.id] = detail;
+      return next;
+    });
     setActiveRunId((prev) => prev ?? (list[0]?.id ?? null));
   }, []);
 
@@ -149,15 +180,13 @@ export default function App() {
 
   useEffect(() => {
     void loadStatus();
-    void loadTasks();
-    void loadCollabRuns();
     void loadAgents().catch(() => undefined);
     void loadConversations().then((list) => {
       if (list.length > 0) {
         setActiveConvId(list[0].id);
       }
     });
-  }, [loadStatus, loadTasks, loadCollabRuns, loadAgents, loadConversations]);
+  }, [loadStatus, loadAgents, loadConversations]);
 
   useEffect(() => {
     void loadMemories();
@@ -202,28 +231,6 @@ export default function App() {
     });
   }, [activeConvId]);
 
-  useEffect(() => {
-    const ws = createTaskSocket("all", (payload) => {
-      if (payload.kind === "status" && payload.task) {
-        void loadTasks();
-      }
-    });
-    const collabWs = createCollabSocket("all", (payload) => {
-      if (payload.kind === "update" && payload.detail) {
-        const d = payload.detail;
-        setCollabDetails((prev) => ({ ...prev, [d.run.id]: d }));
-        setCollabRuns((prev) => {
-          const exists = prev.some((x) => x.id === d.run.id);
-          return exists ? prev.map((x) => (x.id === d.run.id ? d.run : x)) : [d.run, ...prev];
-        });
-      }
-    });
-    return () => {
-      ws.close();
-      collabWs.close();
-    };
-  }, [loadTasks]);
-
   const handleCollabDetailChange = useCallback((d: CollabRunDetail) => {
     setCollabDetails((prev) => ({ ...prev, [d.run.id]: d }));
     setCollabRuns((prev) => {
@@ -231,6 +238,26 @@ export default function App() {
       return exists ? prev.map((x) => (x.id === d.run.id ? d.run : x)) : [d.run, ...prev];
     });
   }, []);
+
+  useEffect(() => {
+    const ws = createTaskSocket("all", (payload) => {
+      if (payload.kind === "status" && payload.task) {
+        const task = payload.task;
+        setTasks((prev) => prev.some((t) => t.id === task.id)
+          ? prev.map((t) => t.id === task.id ? task : t)
+          : [task, ...prev]);
+      }
+    }, { refresh: loadTasks, onOffline: setTasksOffline });
+    const collabWs = createCollabSocket("all", (payload) => {
+      if (payload.kind === "update" && payload.detail) {
+        handleCollabDetailChange(payload.detail);
+      }
+    }, { refresh: loadCollabRuns, onOffline: setCollabOffline });
+    return () => {
+      ws.close();
+      collabWs.close();
+    };
+  }, [loadTasks, loadCollabRuns, handleCollabDetailChange]);
 
   const handleInspectRun = useCallback(
     (runId: string, nextTab: InspectorTab = "diff") => {
@@ -476,14 +503,24 @@ export default function App() {
   };
 
   const handleApproveTask = async (taskId: string) => {
-    await api.approveTask(taskId);
-    await loadTasks();
-    setSelectedTaskId(taskId);
+    setChatError("");
+    try {
+      await api.approveTask(taskId);
+      setSelectedTaskId(taskId);
+      await loadTasks();
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : "无法批准任务或刷新状态");
+    }
   };
 
   const handleRejectTask = async (taskId: string) => {
-    await api.rejectTask(taskId);
-    await loadTasks();
+    setChatError("");
+    try {
+      await api.rejectTask(taskId);
+      await loadTasks();
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : "无法拒绝任务或刷新状态");
+    }
   };
 
   const handleOpenTask = (taskId: string) => {
@@ -523,7 +560,7 @@ export default function App() {
         }}
         conversations={conversations}
         activeConvId={activeConvId}
-        activeCollabCount={activeCollabCount}
+        attentionCount={collabRuns.filter(needsAttention).length}
         pendingTaskCount={pendingTaskCount}
         onSelectConversation={(convId) => {
           setActiveConvId(convId);
@@ -545,15 +582,20 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-left">
             <span className="topbar-title">
-              {tab === "chat" && `${status?.app_name ?? "多智能体自主协作开发平台"} · V${status?.app_version ?? "1.1.0"}`}
+              {tab === "chat" && (status ? `${status.app_name} · V${status.app_version}` : "多智能体自主协作开发平台")}
               {tab === "contacts" && "Agent 通讯录"}
               {tab === "kanban" && "多智能体协作看板（Kanban）"}
               {tab === "memory" && "白盒三层记忆"}
-              {tab === "tasks" && "Codex / Antigravity 单任务流"}
+              {tab === "tasks" && "编程任务控制台"}
               {tab === "settings" && "引擎与协作设置"}
             </span>
           </div>
           <div className="topbar-right">
+            {(tasksOffline || collabOffline) && (
+              <span role="status" className="pill warn" title="任务与协作状态可能有延迟，连接恢复后会自动同步">
+                正在重连…
+              </span>
+            )}
             <button
               type="button"
               className={`icon-btn ${inspectorOpen ? "active" : ""}`}
@@ -814,11 +856,14 @@ export default function App() {
           setActiveRunId(detail.run.id);
           setInspectorTab("team");
           setInspectorOpen(true);
-          if (activeConvId) {
-            const updatedMsgs = await api.getMessages(activeConvId);
-            setMessages(updatedMsgs);
+          try {
+            if (activeConvId) {
+              setMessages(await api.getMessages(activeConvId));
+            }
+            await loadConversations();
+          } catch {
+            setChatError("协作已创建，聊天记录刷新失败。请到看板查看，避免重复启动。");
           }
-          await loadConversations();
         }}
       />
 

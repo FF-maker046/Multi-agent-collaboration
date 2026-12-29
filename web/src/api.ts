@@ -1,3 +1,4 @@
+import { openLiveSocket, type LiveOptions } from "./liveSocket";
 import type {
   AgentCatalogItem,
   AgentInstallResponse,
@@ -24,9 +25,19 @@ import type {
   TaskEventItem,
   TaskItem,
   WebhookTestResponse,
+  WorkflowPreview,
   WorkflowStepSpec,
   WorkflowTemplateItem,
 } from "./types";
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.status = status;
+  }
+}
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -41,7 +52,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore non-json errors
     }
-    throw new Error(detail);
+    throw new ApiError(res.status, detail);
   }
   return res.json() as Promise<T>;
 }
@@ -276,7 +287,7 @@ export const api = {
       method: "DELETE",
     }),
 
-  listTasks: () => request<TaskItem[]>("/api/tasks"),
+  listTasks: (signal?: AbortSignal) => request<TaskItem[]>("/api/tasks?include_open=true", { signal }),
 
   createTask: (payload: {
     title: string;
@@ -291,8 +302,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getTaskDetail: (taskId: string) =>
-    request<{ task: TaskItem; events: TaskEventItem[] }>(`/api/tasks/${taskId}`),
+  getTaskDetail: (taskId: string, signal?: AbortSignal) =>
+    request<{ task: TaskItem; events: TaskEventItem[] }>(`/api/tasks/${taskId}`, { signal }),
 
   approveTask: (taskId: string) =>
     request<TaskItem>(`/api/tasks/${taskId}/approve`, { method: "POST" }),
@@ -303,12 +314,13 @@ export const api = {
   cancelTask: (taskId: string) =>
     request<TaskItem>(`/api/tasks/${taskId}/cancel`, { method: "POST" }),
 
-  listCollabRuns: (conversationId?: string) => {
-    const qs = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
-    return request<CollabRunItem[]>(`/api/collab/runs${qs}`);
+  listCollabRuns: (conversationId?: string, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ include_open: "true" });
+    if (conversationId) qs.set("conversation_id", conversationId);
+    return request<CollabRunItem[]>(`/api/collab/runs?${qs}`, { signal });
   },
 
-  getCollabRun: (runId: string) => request<CollabRunDetail>(`/api/collab/runs/${runId}`),
+  getCollabRun: (runId: string, signal?: AbortSignal) => request<CollabRunDetail>(`/api/collab/runs/${runId}`, { signal }),
 
   startCollabRun: (runId: string) =>
     request<CollabRunDetail>(`/api/collab/runs/${runId}/start`, { method: "POST" }),
@@ -375,10 +387,18 @@ export const api = {
       body: JSON.stringify({ yaml_text: yamlText }),
     }),
 
+  previewWorkflow: (wfId: string, conversationId: string | null, useMembers: boolean) => {
+    const params = new URLSearchParams({ use_members: String(useMembers) });
+    if (conversationId) params.set("conversation_id", conversationId);
+    return request<WorkflowPreview>(`/api/workflows/${wfId}/preview?${params}`);
+  },
+
   runWorkflow: (
     wfId: string,
     payload: {
       goal: string;
+      use_members?: boolean;
+      expected_preview?: WorkflowPreview;
       conversation_id?: string | null;
       repo_dir?: string | null;
       mode?: CollabMode | null;
@@ -401,34 +421,18 @@ export function createCollabSocket(
     role?: string;
     event_type?: string;
     content?: string;
-  }) => void
-): WebSocket {
+  }) => void,
+  options: LiveOptions,
+) {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${window.location.host}/ws/collab/${runId}`);
-  ws.onmessage = (ev) => {
-    try {
-      const parsed = JSON.parse(ev.data);
-      onPayload(parsed);
-    } catch {
-      // ignore malformed ws frame
-    }
-  };
-  return ws;
+  return openLiveSocket(`${proto}//${window.location.host}/ws/collab/${runId}`, onPayload, options);
 }
 
 export function createTaskSocket(
   taskId: string,
-  onPayload: (data: { kind: string; task_id: string; event?: TaskEventItem; task?: TaskItem }) => void
-): WebSocket {
+  onPayload: (data: { kind: string; task_id: string; event?: TaskEventItem; task?: TaskItem }) => void,
+  options: LiveOptions,
+) {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${window.location.host}/ws/tasks/${taskId}`);
-  ws.onmessage = (ev) => {
-    try {
-      const parsed = JSON.parse(ev.data);
-      onPayload(parsed);
-    } catch {
-      // ignore malformed ws frame
-    }
-  };
-  return ws;
+  return openLiveSocket(`${proto}//${window.location.host}/ws/tasks/${taskId}`, onPayload, options);
 }

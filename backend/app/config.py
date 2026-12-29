@@ -44,7 +44,7 @@ def get_web_dist_dir() -> Path:
 REPO_ROOT = get_default_workdir()
 
 APP_NAME = "多智能体自主协作开发平台"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 
 BrainEngineType = Literal["agy", "codex", "claude", "deepseek", "openai", "mock"]
 TaskEngineType = Literal["codex", "agy", "claude", "deepseek", "mock"]

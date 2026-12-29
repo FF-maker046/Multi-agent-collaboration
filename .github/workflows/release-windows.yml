@@ -7,9 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (e.g. v1.1.0)"
-        required: false
-        default: "v1.1.0"
+        description: "Existing release tag (e.g. v1.1.1)"
+        required: true
 
 permissions:
   contents: write
@@ -25,20 +24,29 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag_name || github.ref_name }}
 
       - name: Resolve release tag and version
         id: meta
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
         run: |
-          $tag = "${{ github.event.inputs.tag_name }}"
-          if (-not $tag) {
-            if ("${{ github.ref }}" -like "refs/tags/*") {
-              $tag = "${{ github.ref_name }}"
-            } else {
-              $tag = "v1.1.0"
-            }
+          $tag = $env:RELEASE_TAG
+          $ver = (Get-Content -LiteralPath web/package.json -Raw | ConvertFrom-Json).version
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $tag -cne "v$ver") {
+            throw "Release tag '$tag' does not match the checked out version '$ver'."
           }
-          $ver = $tag.TrimStart("v")
+          if ($env:GITHUB_EVENT_NAME -eq "push" -and (git rev-parse HEAD) -ne $env:GITHUB_SHA) {
+            throw "Tag moved since this run was triggered."
+          }
+          $notes = "docs/releases/$tag.md"
+          if (Test-Path -LiteralPath $notes) {
+            "notes<<END_VERSION_NOTES" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            Get-Content -LiteralPath $notes | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "END_VERSION_NOTES" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
           Write-Host "TAG=$tag VER=$ver"
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -70,12 +78,18 @@ jobs:
         working-directory: backend
         run: pytest -q
 
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Test frontend
+        working-directory: web
+        run: npm test
+
       - name: Build frontend
         shell: pwsh
         working-directory: web
-        run: |
-          npm ci
-          npm run build
+        run: npm run build
 
       - name: Generate Windows app icon
         shell: pwsh
@@ -85,37 +99,16 @@ jobs:
         shell: pwsh
         run: pyinstaller --noconfirm --clean desktop/MultiAgentCollab.spec
 
-      - name: Smoke test packaged executable
-        shell: pwsh
-        run: |
-          $tmpData = Join-Path $env:RUNNER_TEMP "macp-smoke-data"
-          New-Item -ItemType Directory -Force -Path $tmpData | Out-Null
-          $env:PARTNER_DATA_DIR = $tmpData
-          $proc = Start-Process -FilePath "dist\MultiAgentCollab\MultiAgentCollab.exe" -ArgumentList "--smoke-test" -Wait -PassThru
-          Write-Host "SMOKE_EXIT=$($proc.ExitCode)"
-          $logFile = Join-Path $tmpData "desktop.log"
-          if (Test-Path $logFile) {
-            Get-Content $logFile -Encoding UTF8
-          }
-          if ($proc.ExitCode -ne 0) {
-            throw "Packaged executable smoke test failed!"
-          }
-          if (-not (Test-Path $logFile) -or -not (Select-String -Path $logFile -Pattern "SMOKE_TEST_OK" -Quiet)) {
-            throw "SMOKE_TEST_OK marker not found in desktop.log!"
-          }
-
       - name: Package Portable ZIP
         shell: pwsh
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
-          $stage = Join-Path $env:RUNNER_TEMP "MultiAgentCollab-Portable"
-          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          $stage = Join-Path $env:RUNNER_TEMP "MultiAgentCollab-Portable-$env:GITHUB_RUN_ATTEMPT"
           Copy-Item -Recurse "dist\MultiAgentCollab" $stage
           New-Item -ItemType File -Force -Path (Join-Path $stage "portable.flag") | Out-Null
           $zipPath = "release-assets\MultiAgentCollab-Portable-$tag-win64.zip"
-          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
           Write-Host "PORTABLE_ZIP=$zipPath"
 
       - name: Build Windows Installer (Inno Setup)
@@ -129,6 +122,34 @@ jobs:
           & $iscc "/DAppVersion=$ver" "/DSourceDir=$PWD\dist\MultiAgentCollab" "/DOutputDir=$PWD\release-assets" "desktop\installer.iss"
           if ($LASTEXITCODE -ne 0) {
             throw "Inno Setup compilation failed!"
+          }
+
+      - name: Install and smoke test both Windows packages
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $setup = (Resolve-Path -LiteralPath "release-assets\MultiAgentCollab-Setup-$env:RELEASE_TAG-win64.exe").Path
+          $archive = "release-assets\MultiAgentCollab-Portable-$env:RELEASE_TAG-win64.zip"
+          $installed = Join-Path $env:RUNNER_TEMP "Installed App"
+          $portable = Join-Path $env:RUNNER_TEMP "Portable App"
+          $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="' + $installed + '"'
+          $setupProc = Start-Process -FilePath $setup -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+          if ($setupProc.ExitCode -ne 0) { throw "Installer failed with exit code $($setupProc.ExitCode)" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $portable
+          if (-not (Test-Path -LiteralPath "$portable\portable.flag")) { throw "Missing portable.flag" }
+          if (Test-Path -LiteralPath "$installed\portable.flag") { throw "Unexpected portable.flag in install" }
+          foreach ($folder in @($installed, $portable)) {
+            $env:PARTNER_DATA_DIR = Join-Path $env:RUNNER_TEMP ("data-" + [guid]::NewGuid())
+            $exe = Join-Path $folder "MultiAgentCollab.exe"
+            $proc = Start-Process -FilePath $exe -ArgumentList "--smoke-test" -WorkingDirectory $folder -WindowStyle Hidden -Wait -PassThru
+            Write-Host "$folder SMOKE_EXIT=$($proc.ExitCode)"
+            $log = Join-Path $env:PARTNER_DATA_DIR "desktop.log"
+            Get-Content -LiteralPath $log -Encoding UTF8
+            if ($proc.ExitCode -ne 0 -or -not (Select-String -LiteralPath $log -Pattern "SMOKE_TEST_OK" -Quiet)) {
+              throw "Packaged smoke test failed for $folder"
+            }
           }
 
       - name: Generate SHA256 checksums
@@ -147,7 +168,10 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "多智能体自主协作开发平台 ${{ steps.meta.outputs.tag }} (Windows)"
           generate_release_notes: true
+          fail_on_unmatched_files: true
           body: |
+            ${{ steps.meta.outputs.notes }}
+
             ## 下载说明（Windows 64 位，免装 Python / Node.js）
 
             - **安装版（推荐）**：`MultiAgentCollab-Setup-${{ steps.meta.outputs.tag }}-win64.exe`
@@ -159,7 +183,7 @@ jobs:
               - 数据保存在程序同级 `data/` 目录，随拷随走
 
             > 说明：本安装包复用 Windows 自带 Edge WebView2 内核打开原生桌面窗口；若极少数系统未安装 WebView2，会自动回退至默认浏览器。
-            > 首次打开若提示 Windows SmartScreen「未知发布者」（开源免费未购买代码签名证书），点击「更多信息 → 仍要运行」即可。
+            > 安装包未进行代码签名。请从本仓库下载，安装前可用 PowerShell 的 Get-FileHash -Algorithm SHA256 核对 SHA256SUMS.txt。
           files: |
             release-assets/*.exe
             release-assets/*.zip

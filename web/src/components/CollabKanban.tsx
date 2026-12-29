@@ -1,5 +1,7 @@
 import { CheckCircle2, GitBranch, MessageSquare, Play, XCircle } from "lucide-react";
 import { useState } from "react";
+import { needsAttention } from "../collabStatus";
+import { verificationState } from "../mergeReview";
 import type { CollabRunItem } from "../types";
 
 interface Props {
@@ -13,13 +15,19 @@ interface Props {
 const COLUMNS: { key: string; title: string; statuses: string[]; dotClass: string }[] = [
   { key: "planned", title: "待确认开跑", statuses: ["planned"], dotClass: "planned" },
   { key: "running", title: "隔离分支执行中", statuses: ["running"], dotClass: "running" },
-  { key: "review", title: "待审阅合并", statuses: ["awaiting_merge"], dotClass: "awaiting_merge" },
+  { key: "review", title: "待排查 / 审阅", statuses: ["failed", "awaiting_merge"], dotClass: "awaiting_merge" },
   {
     key: "done",
     title: "已交付 / 归档",
-    statuses: ["merged", "discarded", "failed", "cancelled"],
+    statuses: ["merged", "discarded", "cancelled"],
     dotClass: "merged",
   },
+];
+
+const INBOX_COLUMNS = [
+  { key: "failed", title: "需排查", statuses: ["failed"], dotClass: "failed" },
+  { key: "planned", title: "待批准", statuses: ["planned"], dotClass: "planned" },
+  { key: "review", title: "待审阅合并", statuses: ["awaiting_merge"], dotClass: "awaiting_merge" },
 ];
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
@@ -32,14 +40,6 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   cancelled: { label: "已中止", cls: "" },
 };
 
-function needsReview(r: CollabRunItem): boolean {
-  return (
-    r.status === "awaiting_merge" ||
-    r.status === "planned" ||
-    (r.verify_exit_code !== null && r.verify_exit_code !== undefined && r.verify_exit_code !== 0)
-  );
-}
-
 export function CollabKanban({
   runs,
   activeRunId,
@@ -48,19 +48,20 @@ export function CollabKanban({
   onOpenChat,
 }: Props) {
   const [filterMode, setFilterMode] = useState<"all" | "needs_review">("all");
+  const [startError, setStartError] = useState("");
 
   const runningCount = runs.filter((r) => r.status === "running").length;
   const reviewCount = runs.filter((r) => r.status === "awaiting_merge").length;
   const mergedCount = runs.filter((r) => r.status === "merged").length;
-  const inboxCount = runs.filter(needsReview).length;
-
-  const visibleRuns = filterMode === "needs_review" ? runs.filter(needsReview) : runs;
+  const inboxCount = runs.filter(needsAttention).length;
+  const inbox = filterMode === "needs_review";
+  const columns = inbox ? INBOX_COLUMNS : COLUMNS;
 
   return (
     <div className="panel-scroll">
       <div className="kanban-stats">
         <div className="stat-card">
-          <span className="stat-label">协作运行总数</span>
+          <span className="stat-label">看板任务</span>
           <span className="stat-value">{runs.length}</span>
         </div>
         <div className="stat-card">
@@ -77,7 +78,6 @@ export function CollabKanban({
         </div>
       </div>
 
-      {/* 收件箱式「待我审阅」筛选条 */}
       <div className="kanban-filter-bar">
         <div className="segmented">
           <button
@@ -85,21 +85,22 @@ export function CollabKanban({
             className={`mode-chip ${filterMode === "all" ? "active" : ""}`}
             onClick={() => setFilterMode("all")}
           >
-            全部运行 ({runs.length})
+            看板全部 ({runs.length})
           </button>
           <button
             type="button"
             className={`mode-chip ${filterMode === "needs_review" ? "active" : ""}`}
             onClick={() => setFilterMode("needs_review")}
           >
-            待我审阅 ({inboxCount})
+            待我处理 ({inboxCount})
           </button>
         </div>
       </div>
 
-      <div className="kanban-board">
-        {COLUMNS.map((col) => {
-          const items = visibleRuns.filter((r) => col.statuses.includes(r.status));
+      {startError && <div role="alert" className="action-error">{startError}</div>}
+      <div className={`kanban-board${inbox ? " kanban-inbox" : ""}`}>
+        {columns.map((col) => {
+          const items = runs.filter((r) => col.statuses.includes(r.status));
           return (
             <div key={col.key} className="kanban-col">
               <div className="kanban-col-head">
@@ -115,6 +116,7 @@ export function CollabKanban({
                 ) : (
                   items.map((r) => {
                     const badge = STATUS_BADGE[r.status] ?? { label: r.status, cls: "" };
+                    const verification = verificationState(r);
                     return (
                       <div
                         key={r.id}
@@ -126,14 +128,20 @@ export function CollabKanban({
                           <span className={`pill ${badge.cls}`}>{badge.label}</span>
                         </div>
                         <div className="kanban-card-goal">{r.goal}</div>
+                        {r.status === "failed" && (
+                          <div className="kanban-card-goal action-error" title={r.error || r.summary}>
+                            {r.error || r.summary || "打开检视台查看失败步骤"}
+                          </div>
+                        )}
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
                           <span className="sandbox-chip">
                             {r.mode === "auto" ? "模式 A" : "模式 B"}
                           </span>
-                          {r.verify_exit_code !== null && r.verify_exit_code !== undefined && (
-                            <span className={`pill ${r.verify_exit_code === 0 ? "success" : "danger"}`} style={{ fontSize: 10, padding: "0 5px" }}>
-                              {r.verify_exit_code === 0 ? <CheckCircle2 size={10} /> : <XCircle size={10} />}
-                              {r.verify_exit_code === 0 ? "验收通过" : `exit ${r.verify_exit_code}`}
+                          {verification !== "pending" && (
+                            <span className={`pill ${verification === "verified" ? "success" : "danger"}`} style={{ fontSize: 10, padding: "0 5px" }}>
+                              {verification === "verified" ? <CheckCircle2 size={10} /> : <XCircle size={10} />}
+                              {verification === "verified" ? `已验收 ${r.verify_commit_sha.slice(0, 7)}`
+                                : verification === "stale" ? "需重新验收" : `exit ${r.verify_exit_code}`}
                             </span>
                           )}
                           {r.worktree_branch && (
@@ -152,7 +160,10 @@ export function CollabKanban({
                                 style={{ padding: "2px 7px", fontSize: 11 }}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void onStartRun(r.id);
+                                  setStartError("");
+                                  void onStartRun(r.id).catch((err) =>
+                                    setStartError(err instanceof Error ? err.message : "启动协作失败")
+                                  );
                                 }}
                               >
                                 <Play size={10} /> 开跑

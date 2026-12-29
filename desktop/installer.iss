@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.1.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "dist\MultiAgentCollab"
@@ -12,6 +12,8 @@
 AppId={{8F4C2E9A-7B1D-4C3A-9E6F-2B8D1A5C3E71}
 AppName=多智能体自主协作开发平台
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
+VersionInfoProductVersion={#AppVersion}.0
 AppPublisher=FF-maker046
 AppPublisherURL=https://github.com/FF-maker046/Multi-agent-collaboration
 DefaultDirName={localappdata}\Programs\MultiAgentCollab

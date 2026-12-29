@@ -9,13 +9,16 @@ router = APIRouter(tags=["tasks"])
 
 
 @router.get("/api/tasks", response_model=list[TaskItem])
-async def list_tasks() -> list[TaskItem]:
-    return task_service.list_tasks()
+async def list_tasks(include_open: bool = False) -> list[TaskItem]:
+    return task_service.list_tasks(include_open=include_open)
 
 
 @router.post("/api/tasks", response_model=TaskItem)
 async def create_task(req: TaskCreateRequest) -> TaskItem:
-    return task_service.create_task(req)
+    try:
+        return await task_service.create_task(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/api/tasks/{task_id}")

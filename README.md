@@ -4,7 +4,7 @@
 
 # Multi-Agent Collaboration
 
-### 多智能体自主协作开发平台（V1.1）
+### 多智能体自主协作开发平台（V1.1.1）
 
 <p>微信式多 Agent 群聊 × 可复用 SOP 工作流 × Git Worktree 隔离交付 · 原生支持 Windows 免 WSL2</p>
 
@@ -15,7 +15,7 @@
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Version-V1.1.0-18181b?style=flat-square" alt="Version V1.1.0" />
+  <img src="https://img.shields.io/badge/Version-V1.1.1-18181b?style=flat-square" alt="Version V1.1.1" />
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white" alt="React 19" />
@@ -47,7 +47,13 @@
 
 ---
 
+## V1.1.1 更新
+
+启动 SOP 前可以核对分工和权限。看板可集中处理失败、待批准和待合并的协作。实时连接中断后会重新同步任务日志和协作状态。详见 [更新说明和升级提示](docs/releases/v1.1.1.md)。
+
 ## ✨ 界面预览
+
+以下为较早版本的界面示例，当前版本的工作流弹窗和协作看板已有调整。
 
 <table>
   <tr>
@@ -90,14 +96,18 @@
 
 ### 3. 可复用 SOP 工作流模板（YAML 即代码）
 - 内置 4 套开箱即用研发 SOP 模板：**标准功能研发**、**Bug 定位与修复**、**双模型交叉 Code Review**、**只读架构调研报告**。
-- 支持自定义新建模板、零依赖 **YAML 导出 / 导入**，一键运行时自动沿用当前群成员的引擎、模型与思考强度，并将协作卡片写回聊天流。
+- 支持自定义模板及 YAML 导入导出。新计划支持 1 至 24 步，`depends_on` 从 1 开始编号。保存和启动时检查循环依赖及不存在的步骤。
+- 打开 **SOP**，逐步核对执行来源、模型、提示词和权限。未指定引擎时优先匹配会话角色，找不到同角色成员时按成员顺序轮选。取消沿用会话成员后，这些步骤改用默认任务引擎，模板明确指定的引擎保持不变。
+- 任务支持 Codex、Antigravity、Claude Code、DeepSeek 和 Mock。DeepSeek 仅输出文本方案。Mock 用于离线演练，在可写的隔离分支中可能生成 `collab_notes.md`。仅支持对话的引擎或只读成员无法承担需要写入的 SOP 步骤。
+- 在运行外部模板前核对验收命令。清空本次命令会使用设置中的默认命令。需要人工确认时选择 **模式 B** 创建待审计划。
 
 ### 4. Git Worktree 隔离交付、脚本验收与驳回返工
 - **模式 A / 模式 B 自由切换**：默认模式 A 自动在独立 Git Worktree 分支（`agent-collab/<run_id>`）跑完所有步骤待合并；模式 B 先生成分工计划经批准后再开跑。
 - **硬性脚本验收门禁**：支持绑定 `pytest` / `npm run build` 等真实校验命令，在隔离分支内执行并记录提交号、退出码、耗时与终端日志。已配置验收命令时，只有当前提交通过验收才能合并。追改或返工会清空旧结果，升级前没有验收提交号的任务需重新验收。
 - **合并前审阅**：先查看 Diff，再合并。主分支或协作分支变化后须刷新 Diff。隔离目录中的未提交文件会阻止合并，请检查并处理验收脚本生成的文件。直接调用 API 时，请将最新 `GET /api/collab/runs/{run_id}/diff` 返回的 `base_sha` 和 `head_sha` 一并传给 `POST /api/collab/runs/{run_id}/merge`。
 - **Diff 文件筛选 + 驳回返工（Send Back）+ 一键合并**：检视台支持按变更文件筛选 Diff、将不满意的节点打回给指定步骤重跑、冲突自动 `git merge --abort` 回滚保护，并支持导出 **Markdown 实验报告**。
-- **收件箱式看板**：协作看板提供「全部运行 / 待我审阅」筛选条，集中处理待合并与验收未通过的任务。
+- **待我处理** 汇总需排查、待批准、待审阅合并三类任务，侧栏角标使用相同计数。看板加载最近 50 条记录，并保留更早的未处理和执行中任务。
+- **连接恢复** 后自动同步协作卡片、任务列表与当前任务日志。重连期间请先核对状态，避免重复操作。
 
 ### 5. 白盒三层记忆、并发护栏与远程通知
 - **白盒记忆**：拆分为「长期画像 / 活跃待办 / 知识碎片」三层，支持中英文混合检索、置顶与撤销，自动镜像为纯文本 Markdown。
@@ -145,8 +155,9 @@ flowchart LR
 ### 方式 0：直接下载 Windows 桌面应用（推荐，免装 Python / Node.js）
 
 前往 **[GitHub Releases 最新版本](https://github.com/FF-maker046/Multi-agent-collaboration/releases/latest)** 下载：
-- **`MultiAgentCollab-Setup-v1.1.0-win64.exe`（安装版）**：免管理员权限安装向导，支持桌面快捷方式与卸载，数据存放在 `%LOCALAPPDATA%\MultiAgentCollab\data`。
-- **`MultiAgentCollab-Portable-v1.1.0-win64.zip`（绿色便携版）**：解压后双击 `MultiAgentCollab.exe` 即用，数据保存在程序同级 `data/` 目录。
+- [安装版 MultiAgentCollab-Setup-v1.1.1-win64.exe](https://github.com/FF-maker046/Multi-agent-collaboration/releases/download/v1.1.1/MultiAgentCollab-Setup-v1.1.1-win64.exe) 支持免管理员权限安装、桌面快捷方式与卸载。数据存放在 `%LOCALAPPDATA%\MultiAgentCollab\data`。
+- [便携版 MultiAgentCollab-Portable-v1.1.1-win64.zip](https://github.com/FF-maker046/Multi-agent-collaboration/releases/download/v1.1.1/MultiAgentCollab-Portable-v1.1.1-win64.zip) 解压后双击 `MultiAgentCollab.exe`。数据保存在程序同级 `data/` 目录。
+- 安装包未进行代码签名。可用 `Get-FileHash -Algorithm SHA256 .\MultiAgentCollab-Setup-v1.1.1-win64.exe` 与同一版本的 [SHA256SUMS.txt](https://github.com/FF-maker046/Multi-agent-collaboration/releases/download/v1.1.1/SHA256SUMS.txt) 核对。
 
 > 桌面版内置独立后端并复用 Windows 自带 Edge WebView2 内核打开原生窗口（无地址栏）；如无 WebView2 会自动回退默认浏览器。
 

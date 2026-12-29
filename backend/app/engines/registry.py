@@ -103,20 +103,33 @@ def create_brain_engine(settings: PartnerSettings) -> tuple[BrainEngine, str]:
     return create_brain_engine_by_name(settings.brain_engine, settings)
 
 
-def create_agent_runner(engine_name: str) -> AgentRunner:
-    if engine_name == "codex":
-        return CodexAgentRunner()
-    if engine_name == "agy":
-        return AgyAgentRunner()
-    if engine_name == "claude":
-        return ClaudeAgentRunner()
-    if engine_name == "deepseek":
-        settings = load_settings()
-        return DeepSeekHarnessRunner(
-            base_url=settings.deepseek_base_url,
-            api_key=settings.deepseek_api_key,
-            default_model=settings.deepseek_model,
+def _deepseek_runner() -> AgentRunner:
+    settings = load_settings()
+    return DeepSeekHarnessRunner(
+        base_url=settings.deepseek_base_url,
+        api_key=settings.deepseek_api_key,
+        default_model=settings.deepseek_model,
+    )
+
+
+# Chat providers and runnable tasks have different capabilities. Keep
+# validation and dispatch on the same registry without launching a CLI.
+_RUNNERS = {
+    "codex": CodexAgentRunner,
+    "agy": AgyAgentRunner,
+    "claude": ClaudeAgentRunner,
+    "deepseek": _deepseek_runner,
+    "mock": MockAgentRunner,
+}
+
+
+def require_task_engine(engine_name: str, context: str = "任务") -> None:
+    if engine_name not in _RUNNERS:
+        raise ValueError(
+            f"{context}使用的 {engine_name} 不支持任务执行，请更换执行引擎（{', '.join(_RUNNERS)}）。"
         )
-    if engine_name == "mock":
-        return MockAgentRunner()
-    raise ValueError(f"不支持的任务执行引擎: {engine_name}")
+
+
+def create_agent_runner(engine_name: str) -> AgentRunner:
+    require_task_engine(engine_name)
+    return _RUNNERS[engine_name]()

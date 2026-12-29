@@ -1,7 +1,7 @@
 import { Copy, Check, FileCode2, Play, Plus, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { CollabMode, CollabRunDetail, WorkflowStepSpec, WorkflowTemplateItem } from "../types";
+import type { CollabMode, CollabRunDetail, WorkflowPreview, WorkflowStepSpec, WorkflowTemplateItem } from "../types";
 
 interface Props {
   open: boolean;
@@ -48,6 +48,9 @@ export function WorkflowModal({
   const [viewMode, setViewMode] = useState<"run" | "create" | "import">("run");
   const [goal, setGoal] = useState("");
   const [verifyCmd, setVerifyCmd] = useState("");
+  const [useMembers, setUseMembers] = useState(true);
+  const [preview, setPreview] = useState<WorkflowPreview | null>(null);
+  const [previewError, setPreviewError] = useState("");
   const [mode, setMode] = useState<CollabMode>(defaultMode);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
@@ -72,6 +75,7 @@ export function WorkflowModal({
     if (!open) return;
     setErrMsg("");
     setMode(defaultMode);
+    setUseMembers(true);
     setViewMode("run");
     void loadList().catch((e) => setErrMsg(e instanceof Error ? e.message : "加载模板失败"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -80,15 +84,38 @@ export function WorkflowModal({
   const selected = items.find((w) => w.id === selectedId) ?? null;
 
   useEffect(() => {
-    if (selected) {
-      setVerifyCmd(selected.verify_command || "");
-    }
-  }, [selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    setPreview(null);
+    setPreviewError("");
+    if (!open || !selected || viewMode !== "run") return;
+    let current = true;
+    void api.previewWorkflow(selected.id, conversationId, useMembers).then(
+      (result) => {
+        if (!current) return;
+        if (JSON.stringify(result.steps) !== JSON.stringify(selected.steps) ||
+            result.verify_command !== (selected.verify_command || result.default_verify_command)) {
+          setPreviewError("模板已更新，请重新载入。");
+          return;
+        }
+        setPreview(result);
+      },
+      (err) => {
+        if (current) setPreviewError(err instanceof Error ? err.message : "读取分工失败");
+      }
+    );
+    return () => { current = false; };
+  }, [open, selected, viewMode, conversationId, useMembers]);
+
+  useEffect(() => {
+    setVerifyCmd(selected?.verify_command ?? "");
+  }, [open, selected]);
+
+  const blocked = !preview || preview.assignments.some((item) => item.issue);
+  const effectiveCommand = verifyCmd.trim() || preview?.default_verify_command || "";
 
   if (!open) return null;
 
   const handleRun = async () => {
-    if (!selected) return;
+    if (!selected || blocked || !preview) return;
     if (!goal.trim()) {
       setErrMsg("请输入本次任务目标");
       return;
@@ -99,6 +126,8 @@ export function WorkflowModal({
       const detail = await api.runWorkflow(selected.id, {
         goal: goal.trim(),
         conversation_id: conversationId,
+        use_members: useMembers,
+        expected_preview: preview,
         repo_dir: defaultWorkdir || undefined,
         mode,
         verify_command: verifyCmd.trim(),
@@ -118,6 +147,11 @@ export function WorkflowModal({
       setErrMsg("请填写模板名称");
       return;
     }
+    const empty = newSteps.findIndex((step) => !step.title.trim() || !step.prompt.trim());
+    if (empty >= 0) {
+      setErrMsg(`请补全步骤 #${empty + 1} 的标题和提示词`);
+      return;
+    }
     setBusy(true);
     setErrMsg("");
     try {
@@ -126,7 +160,7 @@ export function WorkflowModal({
         description: newDesc.trim(),
         category: "custom",
         verify_command: newVerify.trim(),
-        steps: newSteps.filter((s) => s.title.trim() && s.prompt.trim()),
+        steps: newSteps,
       });
       await loadList(created.id);
       setNewName("");
@@ -189,15 +223,18 @@ export function WorkflowModal({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
-        className="modal-dialog"
-        style={{ width: "min(760px, 95vw)" }}
+        className="modal-dialog workflow-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="SOP 工作流模板"
+        style={{ width: "min(860px, 95vw)" }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
           <div>
             <div className="modal-title">SOP 工作流模板</div>
             <div className="modal-subtitle">
-              一键按标准多角色流水线发起隔离分支协作，自动沿用当前群成员的模型与思考强度
+              运行前核对每一步的执行引擎、模型与工作区权限
             </div>
           </div>
           <button type="button" className="icon-btn-ghost" onClick={onClose} title="关闭">
@@ -278,14 +315,37 @@ export function WorkflowModal({
                 </div>
                 <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{selected.description}</div>
 
-                <div className="wf-steps-preview">
-                  {selected.steps.map((s, idx) => (
-                    <div key={`${idx}_${s.title}`} className="wf-step-pill">
-                      <span className="modal-mono-muted">#{idx + 1} W{s.wave}</span>
-                      <span style={{ fontWeight: 500 }}>{s.title}</span>
-                      <span className="sandbox-chip">{s.sandbox === "workspace-write" ? "RW" : "RO"}</span>
+                {conversationId && (
+                  <label className="wf-binding">
+                    <input type="checkbox" checked={useMembers} disabled={busy}
+                      onChange={(event) => { setUseMembers(event.target.checked); setErrMsg(""); }} />
+                    未指定引擎时沿用会话成员，取消后使用默认任务引擎
+                  </label>
+                )}
+                <div className="wf-steps-preview" aria-live="polite">
+                  {previewError ? (
+                    <div role="alert" className="collab-step-error">
+                      {previewError} <button className="btn btn-sm" type="button" onClick={() => {
+                        void loadList(selected.id).catch(() => setPreviewError("载入模板失败"));
+                      }}>重新载入</button>
                     </div>
-                  ))}
+                  ) : !preview ? "正在核对执行分工…" : preview.steps.map((s, idx) => {
+                    const binding = preview.assignments[idx];
+                    return (
+                      <div key={idx} className="wf-step-pill">
+                        <span className="modal-mono-muted">#{idx + 1}</span>
+                        <div className="wf-assignment">
+                          <strong>{s.title}</strong>
+                          <span>{binding.source} · {binding.engine} · {binding.model || "默认模型"}</span>
+                          <details><summary>查看提示词</summary>{s.prompt}</details>
+                          {binding.issue && <span role="alert" className="wf-blocked">{binding.issue}</span>}
+                          {binding.engine === "deepseek" && <span>仅分析并输出方案，不会直接写入文件</span>}
+                          {binding.engine === "mock" && <span>离线演练，使用模拟输出</span>}
+                        </div>
+                        <span className="sandbox-chip">{s.sandbox === "workspace-write" ? "可写" : "只读"}</span>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="field">
@@ -299,7 +359,7 @@ export function WorkflowModal({
                   />
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 8, alignItems: "end" }}>
+                <div className="wf-launch-fields">
                   <div className="field">
                     <label title="在隔离 Worktree 内自动执行，退出码为 0 才进入待审阅合并">
                       硬性验收命令（可选）
@@ -307,7 +367,7 @@ export function WorkflowModal({
                     <input
                       className="input mono-input"
                       style={{ height: 32 }}
-                      placeholder="例如：pytest 或 npm run build"
+                      placeholder={preview?.default_verify_command || "未设置验收命令"}
                       value={verifyCmd}
                       onChange={(e) => setVerifyCmd(e.target.value)}
                     />
@@ -385,6 +445,7 @@ export function WorkflowModal({
                   type="button"
                   className="btn btn-sm"
                   style={{ alignSelf: "flex-start" }}
+                  disabled={newSteps.length >= 24}
                   onClick={() =>
                     setNewSteps((prev) => [
                       ...prev,
@@ -432,9 +493,12 @@ export function WorkflowModal({
         )}
 
         <div className="modal-foot">
-          <span className="modal-mono-muted">
-            工作目录：{defaultWorkdir || "默认仓库"}
-          </span>
+          <div className="wf-summary">
+            <span className="modal-mono-muted" title={defaultWorkdir}>工作目录　{defaultWorkdir || "默认仓库"}</span>
+            {viewMode === "run" && preview && effectiveCommand && (
+              <span>将在本机验收　<code>{effectiveCommand}</code></span>
+            )}
+          </div>
           <div style={{ display: "flex", gap: 8 }}>
             <button type="button" className="btn btn-sm" onClick={onClose}>
               取消
@@ -443,10 +507,10 @@ export function WorkflowModal({
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={busy || !selected}
+                disabled={busy || !selected || blocked}
                 onClick={() => void handleRun()}
               >
-                <Play size={12} /> {busy ? "启动中…" : "立即运行 SOP"}
+                <Play size={12} /> {busy ? "创建中…" : mode === "plan_first" ? "创建待审计划" : "立即运行 SOP"}
               </button>
             )}
             {viewMode === "create" && (

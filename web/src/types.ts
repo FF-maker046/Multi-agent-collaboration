@@ -367,6 +367,13 @@ export interface WorkflowStepSpec {
   depends_on: number[];
 }
 
+export interface WorkflowPreview {
+  steps: WorkflowStepSpec[];
+  assignments: { engine: TaskEngineName; model: string; source: string; issue: string }[];
+  verify_command: string;
+  default_verify_command: string;
+}
+
 export interface WorkflowTemplateItem {
   id: string;
   name: string;

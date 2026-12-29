@@ -3,7 +3,7 @@
 原创借鉴 Cezar（YAML 工作流即代码）与 LoopForge（可重复执行的多角色 SOP 流水线）：
 - 内置 4 套开箱即用的研发 SOP 模板；
 - 支持用户自定义增删改查、零依赖 YAML 导出/导入；
-- 一键运行模板时自动对齐当前群聊成员的引擎、模型与思考强度，并将协作卡片写回聊天区。
+- 预览模板分工，可选择沿用当前会话成员的引擎与模型，并将协作卡片写回聊天区。
 """
 
 from __future__ import annotations
@@ -15,13 +15,17 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from app.config import load_settings
+from app.config import PartnerSettings, load_settings
 from app.db import db_session
+from app.engines.registry import require_task_engine
+from app.orchestration.team import validate_plan
 from app.schemas import (
     CollabMode,
     CollabRunCreateRequest,
     CollabRunDetail,
     CollabStepCreate,
+    WorkflowAssignment,
+    WorkflowPreview,
     WorkflowRunRequest,
     WorkflowStepSpec,
     WorkflowTemplateCreateRequest,
@@ -264,6 +268,7 @@ def get_workflow(wf_id: str) -> WorkflowTemplateItem | None:
 
 
 def create_workflow(req: WorkflowTemplateCreateRequest) -> WorkflowTemplateItem:
+    validate_plan({idx: s.depends_on for idx, s in enumerate(req.steps, 1)})
     ensure_builtin_workflows()
     wf_id = f"wf_{uuid.uuid4().hex[:8]}"
     now = _now_iso()
@@ -299,7 +304,9 @@ def update_workflow(wf_id: str, req: WorkflowTemplateUpdateRequest) -> WorkflowT
     desc = req.description.strip() if req.description is not None else existing.description
     cat = req.category.strip() if req.category is not None else existing.category
     verify_cmd = req.verify_command.strip() if req.verify_command is not None else existing.verify_command
-    steps_data = [s.model_dump() for s in (req.steps if req.steps is not None else existing.steps)]
+    steps = req.steps if req.steps is not None else existing.steps
+    validate_plan({idx: s.depends_on for idx, s in enumerate(steps, 1)})
+    steps_data = [s.model_dump() for s in steps]
     now = _now_iso()
     with db_session() as conn:
         conn.execute(
@@ -440,6 +447,49 @@ def import_workflow_yaml(yaml_text: str) -> WorkflowTemplateItem:
     )
 
 
+def _resolve_assignments(
+    wf: WorkflowTemplateItem, settings: PartnerSettings, conversation_id: str | None, use_members: bool
+) -> WorkflowPreview:
+    """Shared by preview and dispatch. Never silently substitute a chat-only provider."""
+    validate_plan({idx: s.depends_on for idx, s in enumerate(wf.steps, 1)})
+    if conversation_id and not chat_service.get_conversation(conversation_id):
+        raise KeyError("会话不存在，请刷新后重新选择。")
+    members = chat_service.get_conversation_members(conversation_id) if conversation_id and use_members else []
+    assignments = []
+    for idx, step in enumerate(wf.steps):
+        engine, model, source = step.engine, step.model, "模板"
+        matched = None
+        if engine == "default":
+            source = "默认引擎"
+            if members:
+                matched = next((m for m in members if m.role == step.role), None) or members[idx % len(members)]
+                engine, model = matched.engine, model or matched.model
+                source = matched.display_name
+            if engine == "default":
+                engine = settings.default_task_engine
+        issue = ""
+        try:
+            require_task_engine(engine, f"步骤 #{idx + 1}「{step.title}」")
+        except ValueError as exc:
+            issue = str(exc)
+        if not issue and matched and matched.sandbox == "read-only" and step.sandbox == "workspace-write":
+            issue = f"步骤 #{idx + 1} 需要可写权限，但「{source}」是只读成员。请调整成员或取消沿用会话成员。"
+        assignments.append(WorkflowAssignment(engine=engine, model=model, source=source, issue=issue))
+    return WorkflowPreview(
+        steps=wf.steps,
+        assignments=assignments,
+        verify_command=(wf.verify_command or settings.default_verify_command).strip(),
+        default_verify_command=settings.default_verify_command.strip(),
+    )
+
+
+def preview_workflow(wf_id: str, conversation_id: str | None, use_members: bool) -> WorkflowPreview:
+    wf = get_workflow(wf_id)
+    if not wf:
+        raise KeyError("SOP 工作流模板不存在")
+    return _resolve_assignments(wf, load_settings(), conversation_id, use_members)
+
+
 async def run_workflow_template(wf_id: str, req: WorkflowRunRequest) -> CollabRunDetail:
     """用指定 SOP 模板一键发起隔离分支多智能体协作。"""
     wf = get_workflow(wf_id)
@@ -450,35 +500,22 @@ async def run_workflow_template(wf_id: str, req: WorkflowRunRequest) -> CollabRu
     goal = req.goal.strip()
     mode: CollabMode = req.mode or settings.default_collab_mode
     repo_dir = (req.repo_dir or settings.default_workdir).strip()
-    verify_cmd = (
-        req.verify_command.strip()
-        if req.verify_command is not None
-        else (wf.verify_command or settings.default_verify_command).strip()
+    preview = _resolve_assignments(wf, settings, req.conversation_id, req.use_members)
+    if req.expected_preview is not None and req.expected_preview != preview:
+        raise ValueError("模板、执行分工或验收配置已变更，请重新打开 SOP 核对。")
+    verify_cmd = preview.verify_command if req.verify_command is None else (
+        req.verify_command.strip() or preview.default_verify_command
     )
-
-    # 智能绑定当前群聊成员的引擎与模型（让用户在群里选好的模型与思考强度自动生效）
-    members = chat_service.get_conversation_members(req.conversation_id) if req.conversation_id else []
     steps_create: list[CollabStepCreate] = []
-    for idx, s in enumerate(wf.steps):
-        engine_val = s.engine
-        model_val = s.model
-        if engine_val == "default" and members:
-            matched = next((m for m in members if m.role == s.role), None) or members[idx % len(members)]
-            if matched.engine != "default":
-                engine_val = matched.engine
-            if not model_val and matched.model:
-                model_val = matched.model
-        resolved_engine = (
-            engine_val
-            if engine_val in ("codex", "agy", "claude", "deepseek", "openai", "custom", "mock")
-            else settings.default_task_engine
-        )
+    for s, assignment in zip(wf.steps, preview.assignments, strict=True):
+        if assignment.issue:
+            raise ValueError(assignment.issue)
         steps_create.append(
             CollabStepCreate(
                 role=s.role,
                 title=s.title,
-                engine=resolved_engine,  # type: ignore[arg-type]
-                model=model_val,
+                engine=assignment.engine,
+                model=assignment.model,
                 sandbox=s.sandbox,
                 wave=s.wave,
                 prompt=s.prompt.replace("{goal}", goal),

@@ -41,8 +41,9 @@ jobs:
         working-directory: backend
         run: pytest -q
 
-      - name: Build frontend
+      - name: Test and build frontend
         working-directory: web
         run: |
           npm ci
+          npm test
           npm run build
